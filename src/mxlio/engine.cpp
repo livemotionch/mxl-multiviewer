@@ -920,20 +920,23 @@ struct Engine::Impl
             bool const ringSafe = videoHold != nullptr && ringGrains >= 8u + static_cast<std::uint32_t>(std::max(0, config.inputOffsetGrains)) &&
                                   nowIndex != MXL_UNDEFINED_INDEX && info.runtime.headIndex <= nowIndex + 2 && !inPlaceOff;
             bool const cpuPacked = saved.gpu == nullptr && !useCuda.load() && alphaKey == nullptr;
-            if (cpuPacked && !layout.fields && !inputShown(input))
+            if (cpuPacked && !layout.fields && ringSafe)
             {
-                // No head shows this input: only the alarms read it, in place and in one pass.
-                scanV210(payload, rowBytes, width, height, 32, scan);
-                scanned = true;
-                saved.rowBytes = rowBytes;
-            }
-            else if (cpuPacked && !layout.fields && ringSafe)
-            {
+                // Shown or not, the grain stays where it is: a layout that shows the input next
+                // has its picture at once.
                 scanV210(payload, rowBytes, width, height, 32, scan);
                 scanned = true;
                 saved.packed = payload;
                 saved.ring = videoHold;
                 saved.ringGrains = ringGrains;
+                saved.rowBytes = rowBytes;
+            }
+            else if (cpuPacked && !layout.fields && !inputShown(input))
+            {
+                // No head shows this input and the ring is too short to keep it in place: only the
+                // alarms read it, in one pass.
+                scanV210(payload, rowBytes, width, height, 32, scan);
+                scanned = true;
                 saved.rowBytes = rowBytes;
             }
             else if (cpuPacked)
