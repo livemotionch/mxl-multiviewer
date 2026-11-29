@@ -10,6 +10,7 @@ struct PixelRect
     int y = 0;
     int w = 0;
     int h = 0;
+    bool operator==(PixelRect const&) const = default;
 };
 
 struct Placement

@@ -38,6 +38,8 @@ struct Kernels
     void (*vcombine)(std::int32_t const* h0, std::int32_t const* h1, int wy, int n, std::uint16_t* out) = nullptr;
     // hfilterRound() for taps 2 apart (idx[j] = 2j, a 2:1 ratio): line[2j], line[2j + 1], no gather.
     void (*hfilterRoundPairs)(std::uint16_t const* line, std::int32_t const* wpair, int n, std::uint16_t* out, int shift) = nullptr;
+    // Overlay blend (blendOverlay()): dst = (src·a + dst·(255 − a) + 127) / 255; a = 0 keeps dst.
+    void (*blend255)(std::uint16_t* dst, std::uint16_t const* src, std::uint8_t const* alpha, int n) = nullptr;
     // unpack() of the sum of two packed lines, sample by sample (at most 2046).
     void (*unpackSum)(std::uint8_t const* line0, std::uint8_t const* line1, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr) = nullptr;
 };

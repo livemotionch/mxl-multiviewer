@@ -1594,6 +1594,7 @@ struct Engine::Impl
         Overlay overlay;
         std::uint64_t version = 0;
         std::shared_ptr<OverlayFrame const> last;
+        std::vector<OverlayTile> lastTiles;
         auto due = std::chrono::steady_clock::now();
         auto const sleepUntilDue = [this](std::chrono::steady_clock::time_point& next) {
             next += std::chrono::milliseconds(1000 / std::max(1, config.overlayHz));
@@ -1614,10 +1615,19 @@ struct Engine::Impl
             {
                 overlay.resize(format.width, format.height);
             }
+            auto tiles = overlayTiles(shown, format);
+            bool const cpuKept = !useCuda.load() && last != nullptr && last->prepared != nullptr && last->width == overlay.width && last->height == overlay.height;
+            if (cpuKept && tiles == lastTiles)
+            {
+                // Nothing to draw differs (renderOverlay() is a function of the tiles): no clear,
+                // no drawing, no conversion.
+                sleepUntilDue(due);
+                continue;
+            }
             overlay.clear();
-            renderOverlay(overlay, overlayTiles(shown, format));
-            if (!useCuda.load() && last != nullptr && last->prepared != nullptr && last->width == overlay.width && last->height == overlay.height &&
-                last->rgba == overlay.rgba)
+            renderOverlay(overlay, tiles);
+            lastTiles = std::move(tiles);
+            if (cpuKept && last->rgba == overlay.rgba)
             {
                 // The same drawing as last time (labels and borders change seldom): the CPU
                 // backend keeps the converted overlay it has, without copying or converting

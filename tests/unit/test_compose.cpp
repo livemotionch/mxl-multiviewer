@@ -204,6 +204,22 @@ TEST_CASE("v210 row kernels: every SIMD level gives the scalar samples")
                 }
                 CHECK(sums);
             }
+            {
+                // Overlay blend: every alpha and sample extreme, then random.
+                int const m = rng.range(0, 300);
+                std::vector<std::uint16_t> d0(static_cast<std::size_t>(m)), sv(static_cast<std::size_t>(m));
+                std::vector<std::uint8_t> av(static_cast<std::size_t>(m));
+                for (int i = 0; i < m; ++i)
+                {
+                    d0[static_cast<std::size_t>(i)] = static_cast<std::uint16_t>(i % 3 == 0 ? 1023 : rng.next() & 0x3ffu);
+                    sv[static_cast<std::size_t>(i)] = static_cast<std::uint16_t>(i % 5 == 0 ? 1023 : rng.next() & 0x3ffu);
+                    av[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(i % 7 == 0 ? 255 : i % 11 == 0 ? 0 : rng.next());
+                }
+                auto d1 = d0;
+                ref.blend255(d0.data(), sv.data(), av.data(), m);
+                k.blend255(d1.data(), sv.data(), av.data(), m);
+                CHECK(d0 == d1);
+            }
             std::reverse_copy(h0.begin(), h0.begin() + n, g.begin());
             int const wy = rng.range(0, 1024);
             ref.vcombine(h0.data(), g.data(), wy, n, r0.data());

@@ -18,6 +18,7 @@ struct Rgba
     std::uint8_t g = 0;
     std::uint8_t b = 0;
     std::uint8_t a = 255;
+    bool operator==(Rgba const&) const = default;
 };
 
 Rgba parseHexColor(std::string const& text, Rgba fallback = {0, 0, 0, 255});
@@ -82,6 +83,7 @@ struct AlarmBadge
 {
     std::string text;
     AlarmLevel level = AlarmLevel::Red;
+    bool operator==(AlarmBadge const&) const = default;
 };
 
 struct OverlayTile
@@ -146,6 +148,8 @@ struct OverlayTile
     // Image tiles: the picture scaled to the tile, and the frame to show (animations).
     std::shared_ptr<ScaledImage const> image;
     std::size_t imageFrame = 0;
+    // renderOverlay() draws the same pixels for equal tiles (the overlay thread skips a redraw).
+    bool operator==(OverlayTile const&) const = default;
 };
 
 // The active alarms of an input (§6.3).

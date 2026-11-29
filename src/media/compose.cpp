@@ -599,23 +599,15 @@ void RowCompositor::draw(std::uint8_t* out, int rowBytes, int rowBegin, int rowE
             auto const chromaOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(cw);
             for (auto const& [x0, x1] : overlay->spans[static_cast<std::size_t>(y)])
             {
-                for (int x = x0; x < x1; ++x)
+                k_->blend255(s.y.data() + x0, overlay->y.data() + rowOffset + static_cast<std::size_t>(x0), overlay->a.data() + rowOffset + static_cast<std::size_t>(x0), x1 - x0);
+                // The chroma pairs of the even pixels in the span (a chroma key of 0 keeps them).
+                int const c0 = (x0 + 1) / 2;
+                int const c1 = std::min(cw, (x1 + 1) / 2);
+                if (c1 > c0)
                 {
-                    int const a = overlay->a[rowOffset + static_cast<std::size_t>(x)];
-                    auto& dstY = s.y[static_cast<std::size_t>(x)];
-                    dstY = static_cast<std::uint16_t>((overlay->y[rowOffset + static_cast<std::size_t>(x)] * a + dstY * (255 - a) + 127) / 255);
-                    if ((x & 1) == 0 && x / 2 < cw)
-                    {
-                        auto const c = chromaOffset + static_cast<std::size_t>(x / 2);
-                        int const a2 = overlay->ca[c];
-                        if (a2 != 0)
-                        {
-                            auto& cb = s.cb[static_cast<std::size_t>(x / 2)];
-                            auto& cr = s.cr[static_cast<std::size_t>(x / 2)];
-                            cb = static_cast<std::uint16_t>((overlay->cb[c] * a2 + cb * (255 - a2) + 127) / 255);
-                            cr = static_cast<std::uint16_t>((overlay->cr[c] * a2 + cr * (255 - a2) + 127) / 255);
-                        }
-                    }
+                    auto const c = chromaOffset + static_cast<std::size_t>(c0);
+                    k_->blend255(s.cb.data() + c0, overlay->cb.data() + c, overlay->ca.data() + c, c1 - c0);
+                    k_->blend255(s.cr.data() + c0, overlay->cr.data() + c, overlay->ca.data() + c, c1 - c0);
                 }
             }
         }
