@@ -4,7 +4,7 @@
 // (ramps and noise), the layouts are the built-in presets, the overlay is renderOverlay()'s
 // UMD labels, as on a head with default tiles.
 //
-//   mxl-mv-compose-bench [frames=200]
+//   mxl-mv-compose-bench [frames=200] [scene filter, e.g. "4x4 1920"]
 #include "layout/geometry.hpp"
 #include "layout/model.hpp"
 #include "media/compose.hpp"
@@ -136,6 +136,7 @@ Scene makeScene(Layout const& layout, int width, int height, std::vector<Picture
 int main(int argc, char** argv)
 {
     int const frames = argc > 1 ? std::max(1, std::atoi(argv[1])) : 200;
+    std::string const only = argc > 2 ? argv[2] : "";
     std::vector<Picture> pics;
     for (int i = 0; i < 16; ++i)
     {
@@ -146,7 +147,7 @@ int main(int argc, char** argv)
     {
         if (static_cast<int>(l) <= static_cast<int>(v210k::detectLevel()))
         {
-            levels.push_back(l);
+            levels.insert(levels.begin(), l);
         }
     }
     std::printf("simd: %s, %d frames per case, ms per frame best / mean\n", v210k::levelName(v210k::detectLevel()), frames);
@@ -182,6 +183,10 @@ int main(int argc, char** argv)
     for (auto const& c : cases)
     {
         auto const sc = makeScene(preset(c.layout), c.w, c.h, pics, c.inputs, c.overlay);
+        if (!only.empty() && sc.name.find(only) == std::string::npos)
+        {
+            continue;
+        }
         int const rb = static_cast<int>(v210RowBytes(c.w));
         auto const ref = timeIt(std::max(1, frames / 4), [&] { composeReference(sc.frame, check.data(), rb); });
         std::printf("%-34s %6.2f / %6.2f", sc.name.c_str(), ref.first, ref.second);
@@ -197,6 +202,10 @@ int main(int argc, char** argv)
             std::printf(" %6.2f / %6.2f%s", t.first, t.second, same ? "" : " DIFF");
         }
         std::printf("\n");
+    }
+    if (!only.empty())
+    {
+        return 0;
     }
     // Previews of a 1080p head: the 1.4.6 path (planar canvas) against packed.
     Frame422 canvas;

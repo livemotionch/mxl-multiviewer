@@ -31,10 +31,15 @@ struct Kernels
     // Horizontal pass: out[j] = line[idx[j]]·(1024 − w) + line[idx[j] + 1]·w, with
     // wpair[j] = (1024 − w) | (w << 16). line[idx[j] + 1] must be readable (w is 0 at the edge).
     void (*hfilter)(std::uint16_t const* line, std::int32_t const* idx, std::int32_t const* wpair, int n, std::int32_t* out) = nullptr;
-    // The same, rounded to a sample: (… + 512) >> 10 (a row tap of weight 0).
-    void (*hfilterRound)(std::uint16_t const* line, std::int32_t const* idx, std::int32_t const* wpair, int n, std::uint16_t* out) = nullptr;
+    // The same, rounded: (… + 2^(shift − 1)) >> shift, at most 1023. Shift 10 is a row tap of
+    // weight 0; shift 11 is a row tap of 512 applied to the sum of the two rows (unpackSum).
+    void (*hfilterRound)(std::uint16_t const* line, std::int32_t const* idx, std::int32_t const* wpair, int n, std::uint16_t* out, int shift) = nullptr;
     // Vertical pass: (h0·(1024 − wy) + h1·wy + 2^19) >> 20, at most 1023.
     void (*vcombine)(std::int32_t const* h0, std::int32_t const* h1, int wy, int n, std::uint16_t* out) = nullptr;
+    // hfilterRound() for taps 2 apart (idx[j] = 2j, a 2:1 ratio): line[2j], line[2j + 1], no gather.
+    void (*hfilterRoundPairs)(std::uint16_t const* line, std::int32_t const* wpair, int n, std::uint16_t* out, int shift) = nullptr;
+    // unpack() of the sum of two packed lines, sample by sample (at most 2046).
+    void (*unpackSum)(std::uint8_t const* line0, std::uint8_t const* line1, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr) = nullptr;
 };
 
 // The best level this CPU has, capped by MV_SIMD (scalar, ssse3, avx2) when it is set.

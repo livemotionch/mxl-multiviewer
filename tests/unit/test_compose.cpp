@@ -162,9 +162,48 @@ TEST_CASE("v210 row kernels: every SIMD level gives the scalar samples")
             k.hfilter(src.data(), idx.data(), wp.data(), n, h1.data());
             CHECK(std::equal(h0.begin(), h0.begin() + n, h1.begin()));
             std::vector<std::uint16_t> r0(static_cast<std::size_t>(n) + 8), r1(r0.size());
-            ref.hfilterRound(src.data(), idx.data(), wp.data(), n, r0.data());
-            k.hfilterRound(src.data(), idx.data(), wp.data(), n, r1.data());
+            ref.hfilterRound(src.data(), idx.data(), wp.data(), n, r0.data(), 10);
+            k.hfilterRound(src.data(), idx.data(), wp.data(), n, r1.data(), 10);
             CHECK(std::equal(r0.begin(), r0.begin() + n, r1.begin()));
+            for (int shift : {10, 11})
+            {
+                std::vector<std::uint16_t> wide(src.size());
+                for (auto& v : wide)
+                {
+                    v = static_cast<std::uint16_t>(rng.next() % (shift == 10 ? 1024u : 2047u));
+                }
+                ref.hfilterRound(wide.data(), idx.data(), wp.data(), n, r0.data(), shift);
+                k.hfilterRound(wide.data(), idx.data(), wp.data(), n, r1.data(), shift);
+                CHECK(std::equal(r0.begin(), r0.begin() + n, r1.begin()));
+                int const pairs = std::min(n, (size - 1) / 2);
+                ref.hfilterRoundPairs(wide.data(), wp.data(), pairs, r0.data(), shift);
+                k.hfilterRoundPairs(wide.data(), wp.data(), pairs, r1.data(), shift);
+                CHECK(std::equal(r0.begin(), r0.begin() + pairs, r1.begin()));
+            }
+            {
+                std::vector<std::uint8_t> other(line.size());
+                for (auto& b : other)
+                {
+                    b = static_cast<std::uint8_t>(rng.next());
+                }
+                std::vector<std::uint16_t> sy0(y0.size()), scb0(cb0.size()), scr0(cr0.size());
+                auto sy1 = sy0, scb1 = scb0, scr1 = scr0;
+                ref.unpackSum(line.data(), other.data(), g0, g1, sy0.data(), scb0.data(), scr0.data());
+                k.unpackSum(line.data(), other.data(), g0, g1, sy1.data(), scb1.data(), scr1.data());
+                CHECK(std::equal(sy0.begin() + g0 * 6, sy0.begin() + g1 * 6, sy1.begin() + g0 * 6));
+                CHECK(std::equal(scb0.begin() + g0 * 3, scb0.begin() + g1 * 3, scb1.begin() + g0 * 3));
+                CHECK(std::equal(scr0.begin() + g0 * 3, scr0.begin() + g1 * 3, scr1.begin() + g0 * 3));
+                // The sum of the unpacked lines.
+                std::vector<std::uint16_t> oy(y0.size()), ocb(cb0.size()), ocr(cr0.size()), ly(y0.size()), lcb(cb0.size()), lcr(cr0.size());
+                ref.unpack(line.data(), g0, g1, ly.data(), lcb.data(), lcr.data());
+                ref.unpack(other.data(), g0, g1, oy.data(), ocb.data(), ocr.data());
+                bool sums = true;
+                for (int i = g0 * 6; i < g1 * 6; ++i)
+                {
+                    sums = sums && sy0[static_cast<std::size_t>(i)] == ly[static_cast<std::size_t>(i)] + oy[static_cast<std::size_t>(i)];
+                }
+                CHECK(sums);
+            }
             std::reverse_copy(h0.begin(), h0.begin() + n, g.begin());
             int const wy = rng.range(0, 1024);
             ref.vcombine(h0.data(), g.data(), wy, n, r0.data());

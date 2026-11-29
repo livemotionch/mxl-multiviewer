@@ -75,11 +75,48 @@ void hfilterScalar(std::uint16_t const* line, std::int32_t const* idx, std::int3
     }
 }
 
-void hfilterRoundScalar(std::uint16_t const* line, std::int32_t const* idx, std::int32_t const* wpair, int n, std::uint16_t* out)
+void hfilterRoundScalar(std::uint16_t const* line, std::int32_t const* idx, std::int32_t const* wpair, int n, std::uint16_t* out, int shift)
 {
+    int const half = 1 << (shift - 1);
     for (int j = 0; j < n; ++j)
     {
-        out[j] = static_cast<std::uint16_t>(std::min((tap(line, idx[j], wpair[j]) + 512) >> 10, 1023));
+        out[j] = static_cast<std::uint16_t>(std::min((tap(line, idx[j], wpair[j]) + half) >> shift, 1023));
+    }
+}
+
+void hfilterRoundPairsScalar(std::uint16_t const* line, std::int32_t const* wpair, int n, std::uint16_t* out, int shift)
+{
+    int const half = 1 << (shift - 1);
+    for (int j = 0; j < n; ++j)
+    {
+        out[j] = static_cast<std::uint16_t>(std::min((tap(line, 2 * j, wpair[j]) + half) >> shift, 1023));
+    }
+}
+
+void unpackSumScalar(std::uint8_t const* line0, std::uint8_t const* line1, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr)
+{
+    for (int g = g0; g < g1; ++g)
+    {
+        std::uint32_t a[4];
+        std::uint32_t b[4];
+        std::memcpy(a, line0 + static_cast<std::size_t>(g) * 16u, sizeof(a));
+        std::memcpy(b, line1 + static_cast<std::size_t>(g) * 16u, sizeof(b));
+        auto const f = [&](int word, int shift) { return static_cast<std::uint16_t>(field(a[word], shift) + field(b[word], shift)); };
+        std::uint16_t* yy = y + g * 6;
+        std::uint16_t* bb = cb + g * 3;
+        std::uint16_t* rr = cr + g * 3;
+        yy[0] = f(0, 10);
+        yy[1] = f(1, 0);
+        yy[2] = f(1, 20);
+        yy[3] = f(2, 10);
+        yy[4] = f(3, 0);
+        yy[5] = f(3, 20);
+        bb[0] = f(0, 0);
+        bb[1] = f(1, 10);
+        bb[2] = f(2, 20);
+        rr[0] = f(0, 20);
+        rr[1] = f(2, 0);
+        rr[2] = f(3, 10);
     }
 }
 
@@ -99,15 +136,31 @@ void vcombineScalar(std::int32_t const* h0, std::int32_t const* h1, int wy, int 
 
 constexpr char Z = static_cast<char>(0x80);
 
+__m128i ld(std::uint16_t const* p)
+{
+    return _mm_loadu_si128(reinterpret_cast<__m128i const*>(p));
+}
+
+__m128i ldl(std::uint16_t const* p)
+{
+    return _mm_loadl_epi64(reinterpret_cast<__m128i const*>(p));
+}
+
 // Fields of the four words of a group, each in the low half of its 32-bit lane.
 #define MV_FIELDS(w, mask, A, B, C)                                                                                                                  \
     A = _mm_and_si128(w, mask);                                                                                                                      \
     B = _mm_and_si128(_mm_srli_epi32(w, 10), mask);                                                                                                  \
     C = _mm_and_si128(_mm_srli_epi32(w, 20), mask)
 
-__attribute__((target("ssse3,sse4.1"))) void unpackSse(std::uint8_t const* line, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr)
+// unpackSse() and unpackSumSse(): `sum` adds the second line field by field. Fields 0 and 2
+// of both words are added together under one mask (11-bit sums, bits 0–10 and 20–30), field 1
+// apart.
+template <bool sum>
+__attribute__((target("ssse3,sse4.1"))) void unpackSseT(std::uint8_t const* line, std::uint8_t const* line1, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr)
 {
-    __m128i const mask = _mm_set1_epi32(0x3ff);
+    __m128i const mask = _mm_set1_epi32(sum ? 0x7ff : 0x3ff);
+    __m128i const outer = _mm_set1_epi32(0x3ff003ff);
+    __m128i const inner = _mm_set1_epi32(0x3ff);
     // Y = B0 A1 C1 B2 A3 C3, Cb = A0 B1 C2, Cr = C0 A2 B3 (word j's fields in lane j).
     __m128i const yA = _mm_setr_epi8(Z, Z, 4, 5, Z, Z, Z, Z, 12, 13, Z, Z, Z, Z, Z, Z);
     __m128i const yB = _mm_setr_epi8(0, 1, Z, Z, Z, Z, 8, 9, Z, Z, Z, Z, Z, Z, Z, Z);
@@ -122,7 +175,18 @@ __attribute__((target("ssse3,sse4.1"))) void unpackSse(std::uint8_t const* line,
     {
         __m128i const w = _mm_loadu_si128(reinterpret_cast<__m128i const*>(line + static_cast<std::size_t>(g) * 16u));
         __m128i A, B, C;
-        MV_FIELDS(w, mask, A, B, C);
+        if constexpr (sum)
+        {
+            __m128i const v = _mm_loadu_si128(reinterpret_cast<__m128i const*>(line1 + static_cast<std::size_t>(g) * 16u));
+            __m128i const ac = _mm_add_epi32(_mm_and_si128(w, outer), _mm_and_si128(v, outer));
+            A = _mm_and_si128(ac, mask);
+            B = _mm_add_epi32(_mm_and_si128(_mm_srli_epi32(w, 10), inner), _mm_and_si128(_mm_srli_epi32(v, 10), inner));
+            C = _mm_srli_epi32(ac, 20);
+        }
+        else
+        {
+            MV_FIELDS(w, mask, A, B, C);
+        }
         __m128i const yy = _mm_or_si128(_mm_or_si128(_mm_shuffle_epi8(A, yA), _mm_shuffle_epi8(B, yB)), _mm_shuffle_epi8(C, yC));
         __m128i const bb = _mm_or_si128(_mm_or_si128(_mm_shuffle_epi8(A, bA), _mm_shuffle_epi8(B, bB)), _mm_shuffle_epi8(C, bC));
         __m128i const rr = _mm_or_si128(_mm_or_si128(_mm_shuffle_epi8(A, rA), _mm_shuffle_epi8(B, rB)), _mm_shuffle_epi8(C, rC));
@@ -130,6 +194,16 @@ __attribute__((target("ssse3,sse4.1"))) void unpackSse(std::uint8_t const* line,
         _mm_storel_epi64(reinterpret_cast<__m128i*>(cb + g * 3), bb);
         _mm_storel_epi64(reinterpret_cast<__m128i*>(cr + g * 3), rr);
     }
+}
+
+__attribute__((target("ssse3,sse4.1"))) void unpackSse(std::uint8_t const* line, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr)
+{
+    unpackSseT<false>(line, nullptr, g0, g1, y, cb, cr);
+}
+
+__attribute__((target("ssse3,sse4.1"))) void unpackSumSse(std::uint8_t const* line0, std::uint8_t const* line1, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr)
+{
+    unpackSseT<true>(line0, line1, g0, g1, y, cb, cr);
 }
 
 // Word fields from Y (8 samples, 6 used) and C = Cb0..Cb3 Cr0..Cr3: F0 = Cb0 Y1 Cr1 Y4,
@@ -192,18 +266,38 @@ __attribute__((target("ssse3,sse4.1"))) void hfilterSse(std::uint16_t const* lin
     hfilterScalar(line, idx + j, wpair + j, n - j, out + j);
 }
 
-__attribute__((target("ssse3,sse4.1"))) void hfilterRoundSse(std::uint16_t const* line, std::int32_t const* idx, std::int32_t const* wpair, int n, std::uint16_t* out)
+__attribute__((target("ssse3,sse4.1"))) __m128i roundShift4(__m128i v, __m128i half, __m128i shift)
 {
-    __m128i const half = _mm_set1_epi32(512);
-    __m128i const top = _mm_set1_epi32(1023);
+    return _mm_min_epi32(_mm_sra_epi32(_mm_add_epi32(v, half), shift), _mm_set1_epi32(1023));
+}
+
+__attribute__((target("ssse3,sse4.1"))) void hfilterRoundSse(std::uint16_t const* line, std::int32_t const* idx, std::int32_t const* wpair, int n, std::uint16_t* out, int shift)
+{
+    __m128i const half = _mm_set1_epi32(1 << (shift - 1));
+    __m128i const sh = _mm_cvtsi32_si128(shift);
     int j = 0;
     for (; j + 8 <= n; j += 8)
     {
-        __m128i const a = _mm_min_epi32(_mm_srai_epi32(_mm_add_epi32(hfilter4(line, idx + j, wpair + j), half), 10), top);
-        __m128i const b = _mm_min_epi32(_mm_srai_epi32(_mm_add_epi32(hfilter4(line, idx + j + 4, wpair + j + 4), half), 10), top);
+        __m128i const a = roundShift4(hfilter4(line, idx + j, wpair + j), half, sh);
+        __m128i const b = roundShift4(hfilter4(line, idx + j + 4, wpair + j + 4), half, sh);
         _mm_storeu_si128(reinterpret_cast<__m128i*>(out + j), _mm_packus_epi32(a, b));
     }
-    hfilterRoundScalar(line, idx + j, wpair + j, n - j, out + j);
+    hfilterRoundScalar(line, idx + j, wpair + j, n - j, out + j, shift);
+}
+
+__attribute__((target("ssse3,sse4.1"))) void hfilterRoundPairsSse(std::uint16_t const* line, std::int32_t const* wpair, int n, std::uint16_t* out, int shift)
+{
+    __m128i const half = _mm_set1_epi32(1 << (shift - 1));
+    __m128i const sh = _mm_cvtsi32_si128(shift);
+    int j = 0;
+    for (; j + 8 <= n; j += 8)
+    {
+        // Eight neighbours in a row are four pairs, one per 32-bit lane.
+        __m128i const a = _mm_madd_epi16(ld(line + 2 * j), _mm_loadu_si128(reinterpret_cast<__m128i const*>(wpair + j)));
+        __m128i const b = _mm_madd_epi16(ld(line + 2 * j + 8), _mm_loadu_si128(reinterpret_cast<__m128i const*>(wpair + j + 4)));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + j), _mm_packus_epi32(roundShift4(a, half, sh), roundShift4(b, half, sh)));
+    }
+    hfilterRoundPairsScalar(line + 2 * j, wpair + j, n - j, out + j, shift);
 }
 
 // h0·(1024 − wy) + h1·wy = h0·1024 + (h1 − h0)·wy, exact in 32 bits (both ≤ 1023·2^20).
@@ -233,9 +327,12 @@ __attribute__((target("avx2"))) __m256i both(__m128i m)
     return _mm256_broadcastsi128_si256(m);
 }
 
-__attribute__((target("avx2"))) void unpackAvx2(std::uint8_t const* line, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr)
+template <bool sum>
+__attribute__((target("avx2"))) void unpackAvx2T(std::uint8_t const* line, std::uint8_t const* line1, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr)
 {
-    __m256i const mask = _mm256_set1_epi32(0x3ff);
+    __m256i const mask = _mm256_set1_epi32(sum ? 0x7ff : 0x3ff);
+    __m256i const outer = _mm256_set1_epi32(0x3ff003ff);
+    __m256i const inner = _mm256_set1_epi32(0x3ff);
     __m256i const yA = both(_mm_setr_epi8(Z, Z, 4, 5, Z, Z, Z, Z, 12, 13, Z, Z, Z, Z, Z, Z));
     __m256i const yB = both(_mm_setr_epi8(0, 1, Z, Z, Z, Z, 8, 9, Z, Z, Z, Z, Z, Z, Z, Z));
     __m256i const yC = both(_mm_setr_epi8(Z, Z, Z, Z, 4, 5, Z, Z, Z, Z, 12, 13, Z, Z, Z, Z));
@@ -247,9 +344,21 @@ __attribute__((target("avx2"))) void unpackAvx2(std::uint8_t const* line, int g0
     for (; g + 2 <= g1; g += 2)
     {
         __m256i const w = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(line + static_cast<std::size_t>(g) * 16u));
-        __m256i const A = _mm256_and_si256(w, mask);
-        __m256i const B = _mm256_and_si256(_mm256_srli_epi32(w, 10), mask);
-        __m256i const C = _mm256_and_si256(_mm256_srli_epi32(w, 20), mask);
+        __m256i A, B, C;
+        if constexpr (sum)
+        {
+            __m256i const v = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(line1 + static_cast<std::size_t>(g) * 16u));
+            __m256i const ac = _mm256_add_epi32(_mm256_and_si256(w, outer), _mm256_and_si256(v, outer));
+            A = _mm256_and_si256(ac, mask);
+            B = _mm256_add_epi32(_mm256_and_si256(_mm256_srli_epi32(w, 10), inner), _mm256_and_si256(_mm256_srli_epi32(v, 10), inner));
+            C = _mm256_srli_epi32(ac, 20);
+        }
+        else
+        {
+            A = _mm256_and_si256(w, mask);
+            B = _mm256_and_si256(_mm256_srli_epi32(w, 10), mask);
+            C = _mm256_and_si256(_mm256_srli_epi32(w, 20), mask);
+        }
         __m256i const yy = _mm256_or_si256(_mm256_or_si256(_mm256_shuffle_epi8(A, yA), _mm256_shuffle_epi8(B, yB)), _mm256_shuffle_epi8(C, yC));
         __m256i const cc = _mm256_or_si256(_mm256_or_si256(_mm256_shuffle_epi8(A, cA), _mm256_shuffle_epi8(B, cB)), _mm256_shuffle_epi8(C, cC));
         // The second group's store overwrites the slack of the first.
@@ -262,17 +371,17 @@ __attribute__((target("avx2"))) void unpackAvx2(std::uint8_t const* line, int g0
         _mm_storel_epi64(reinterpret_cast<__m128i*>(cr + g * 3), _mm_unpackhi_epi64(c0, c0));
         _mm_storel_epi64(reinterpret_cast<__m128i*>(cr + g * 3 + 3), _mm_unpackhi_epi64(c1, c1));
     }
-    unpackSse(line, g, g1, y, cb, cr);
+    unpackSseT<sum>(line, line1, g, g1, y, cb, cr);
 }
 
-__m128i ld(std::uint16_t const* p)
+__attribute__((target("avx2"))) void unpackAvx2(std::uint8_t const* line, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr)
 {
-    return _mm_loadu_si128(reinterpret_cast<__m128i const*>(p));
+    unpackAvx2T<false>(line, nullptr, g0, g1, y, cb, cr);
 }
 
-__m128i ldl(std::uint16_t const* p)
+__attribute__((target("avx2"))) void unpackSumAvx2(std::uint8_t const* line0, std::uint8_t const* line1, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr)
 {
-    return _mm_loadl_epi64(reinterpret_cast<__m128i const*>(p));
+    unpackAvx2T<true>(line0, line1, g0, g1, y, cb, cr);
 }
 
 __attribute__((target("avx2"))) void packAvx2(std::uint16_t const* y, std::uint16_t const* cb, std::uint16_t const* cr, int g0, int g1, std::uint8_t* line)
@@ -313,18 +422,37 @@ __attribute__((target("avx2"))) void hfilterAvx2(std::uint16_t const* line, std:
     hfilterScalar(line, idx + j, wpair + j, n - j, out + j);
 }
 
-__attribute__((target("avx2"))) void hfilterRoundAvx2(std::uint16_t const* line, std::int32_t const* idx, std::int32_t const* wpair, int n, std::uint16_t* out)
+__attribute__((target("avx2"))) __m256i roundShift8(__m256i v, __m256i half, __m128i shift)
 {
-    __m256i const half = _mm256_set1_epi32(512);
-    __m256i const top = _mm256_set1_epi32(1023);
+    return _mm256_min_epi32(_mm256_sra_epi32(_mm256_add_epi32(v, half), shift), _mm256_set1_epi32(1023));
+}
+
+__attribute__((target("avx2"))) void hfilterRoundAvx2(std::uint16_t const* line, std::int32_t const* idx, std::int32_t const* wpair, int n, std::uint16_t* out, int shift)
+{
+    __m256i const half = _mm256_set1_epi32(1 << (shift - 1));
+    __m128i const sh = _mm_cvtsi32_si128(shift);
     int j = 0;
     for (; j + 16 <= n; j += 16)
     {
-        __m256i const a = _mm256_min_epi32(_mm256_srai_epi32(_mm256_add_epi32(hfilter8(line, idx + j, wpair + j), half), 10), top);
-        __m256i const b = _mm256_min_epi32(_mm256_srai_epi32(_mm256_add_epi32(hfilter8(line, idx + j + 8, wpair + j + 8), half), 10), top);
+        __m256i const a = roundShift8(hfilter8(line, idx + j, wpair + j), half, sh);
+        __m256i const b = roundShift8(hfilter8(line, idx + j + 8, wpair + j + 8), half, sh);
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + j), _mm256_permute4x64_epi64(_mm256_packus_epi32(a, b), 0xd8));
     }
-    hfilterRoundSse(line, idx + j, wpair + j, n - j, out + j);
+    hfilterRoundSse(line, idx + j, wpair + j, n - j, out + j, shift);
+}
+
+__attribute__((target("avx2"))) void hfilterRoundPairsAvx2(std::uint16_t const* line, std::int32_t const* wpair, int n, std::uint16_t* out, int shift)
+{
+    __m256i const half = _mm256_set1_epi32(1 << (shift - 1));
+    __m128i const sh = _mm_cvtsi32_si128(shift);
+    int j = 0;
+    for (; j + 16 <= n; j += 16)
+    {
+        __m256i const a = _mm256_madd_epi16(_mm256_loadu_si256(reinterpret_cast<__m256i const*>(line + 2 * j)), _mm256_loadu_si256(reinterpret_cast<__m256i const*>(wpair + j)));
+        __m256i const b = _mm256_madd_epi16(_mm256_loadu_si256(reinterpret_cast<__m256i const*>(line + 2 * j + 16)), _mm256_loadu_si256(reinterpret_cast<__m256i const*>(wpair + j + 8)));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + j), _mm256_permute4x64_epi64(_mm256_packus_epi32(roundShift8(a, half, sh), roundShift8(b, half, sh)), 0xd8));
+    }
+    hfilterRoundPairsSse(line + 2 * j, wpair + j, n - j, out + j, shift);
 }
 
 __attribute__((target("avx2"))) __m256i vcombine8(std::int32_t const* h0, std::int32_t const* h1, __m256i w)
@@ -350,7 +478,7 @@ __attribute__((target("avx2"))) void vcombineAvx2(std::int32_t const* h0, std::i
 
 Kernels makeScalar()
 {
-    return Kernels{Level::Scalar, unpackScalar, packScalar, hfilterScalar, hfilterRoundScalar, vcombineScalar};
+    return Kernels{Level::Scalar, unpackScalar, packScalar, hfilterScalar, hfilterRoundScalar, vcombineScalar, hfilterRoundPairsScalar, unpackSumScalar};
 }
 } // namespace
 
@@ -394,8 +522,8 @@ Kernels const& kernels(Level level)
 {
     static Kernels const scalar = makeScalar();
 #if defined(MV_X86)
-    static Kernels const sse{Level::Ssse3, unpackSse, packSse, hfilterSse, hfilterRoundSse, vcombineSse};
-    static Kernels const avx2{Level::Avx2, unpackAvx2, packAvx2, hfilterAvx2, hfilterRoundAvx2, vcombineAvx2};
+    static Kernels const sse{Level::Ssse3, unpackSse, packSse, hfilterSse, hfilterRoundSse, vcombineSse, hfilterRoundPairsSse, unpackSumSse};
+    static Kernels const avx2{Level::Avx2, unpackAvx2, packAvx2, hfilterAvx2, hfilterRoundAvx2, vcombineAvx2, hfilterRoundPairsAvx2, unpackSumAvx2};
     switch (level)
     {
     case Level::Avx2:

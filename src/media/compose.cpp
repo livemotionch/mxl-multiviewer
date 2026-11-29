@@ -264,6 +264,16 @@ bool RowCompositor::plan(ComposeFrame const& frame)
                     identity = identity && t.w == 0 && t.i0 == taps.row0[0] + dy;
                 }
                 taps.identity = identity && (taps.idx[0] & 1) == 0;
+                taps.lumaPairs = true;
+                for (int dx = 0; dx < w && taps.lumaPairs; ++dx)
+                {
+                    taps.lumaPairs = taps.idx[static_cast<std::size_t>(dx)] == taps.idx[0] + 2 * dx;
+                }
+                taps.chromaPairs = !taps.cidx.empty();
+                for (std::size_t k = 0; k < taps.cidx.size() && taps.chromaPairs; ++k)
+                {
+                    taps.chromaPairs = taps.cidx[k] == taps.cidx[0] + 2 * static_cast<int>(k);
+                }
                 taps.shiftX = -taps.idx[0]; // relative to the tile: source x = local x − shiftX
                 taps.shiftY = -taps.row0[0];
             }
@@ -426,23 +436,49 @@ void RowCompositor::drawLayerRow(Layer const& layer, std::vector<Span> const& sp
             int const chi = cn > 0 ? t.cidx[static_cast<std::size_t>(k0 + cn - 1)] + 1 : hi / 2;
             int const g0 = std::min(lo / 6, clo / 3);
             int const g1 = std::min(groups, std::max(hi / 6, chi / 3) + 1);
-            int const rows = wy != 0 ? 2 : 1;
-            for (int r = 0; r < rows; ++r)
-            {
-                k_->unpack(line(r == 0 ? r0 : r1), g0, g1, s.sy[r].data(), s.scb[r].data(), s.scr[r].data());
-            }
             auto const* idx = t.idx.data() + lx0;
             auto const* wp = t.wpair.data() + lx0;
             auto const* cidx = t.cidx.data() + k0;
             auto const* cwp = t.cwpair.data() + k0;
-            if (wy == 0)
+            if (wy == 0 || wy == 512)
             {
-                k_->hfilterRound(s.sy[0].data(), idx, wp, n, s.y.data() + sp.x0);
-                k_->hfilterRound(s.scb[0].data(), cidx, cwp, cn, s.cb.data() + sp.x0 / 2);
-                k_->hfilterRound(s.scr[0].data(), cidx, cwp, cn, s.cr.data() + sp.x0 / 2);
+                // One line: the row tap's own (weight 0), or, at weight 512 (every even ratio), the
+                // sum of both lines added on the packed words: (h(r0 + r1) + 1024) >> 11 is
+                // (h(r0)·512 + h(r1)·512 + 2^19) >> 20, one unpack and one pass instead of two.
+                int const shift = wy == 0 ? 10 : 11;
+                if (wy == 0)
+                {
+                    k_->unpack(line(r0), g0, g1, s.sy[0].data(), s.scb[0].data(), s.scr[0].data());
+                }
+                else
+                {
+                    k_->unpackSum(line(r0), line(r1), g0, g1, s.sy[0].data(), s.scb[0].data(), s.scr[0].data());
+                }
+                if (t.lumaPairs)
+                {
+                    k_->hfilterRoundPairs(s.sy[0].data() + *idx, wp, n, s.y.data() + sp.x0, shift);
+                }
+                else
+                {
+                    k_->hfilterRound(s.sy[0].data(), idx, wp, n, s.y.data() + sp.x0, shift);
+                }
+                if (t.chromaPairs && cn > 0)
+                {
+                    k_->hfilterRoundPairs(s.scb[0].data() + *cidx, cwp, cn, s.cb.data() + sp.x0 / 2, shift);
+                    k_->hfilterRoundPairs(s.scr[0].data() + *cidx, cwp, cn, s.cr.data() + sp.x0 / 2, shift);
+                }
+                else
+                {
+                    k_->hfilterRound(s.scb[0].data(), cidx, cwp, cn, s.cb.data() + sp.x0 / 2, shift);
+                    k_->hfilterRound(s.scr[0].data(), cidx, cwp, cn, s.cr.data() + sp.x0 / 2, shift);
+                }
             }
             else
             {
+                for (int r = 0; r < 2; ++r)
+                {
+                    k_->unpack(line(r == 0 ? r0 : r1), g0, g1, s.sy[r].data(), s.scb[r].data(), s.scr[r].data());
+                }
                 for (int r = 0; r < 2; ++r)
                 {
                     k_->hfilter(s.sy[r].data(), idx, wp, n, s.hy[r].data());

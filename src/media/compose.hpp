@@ -101,6 +101,8 @@ private:
         int shiftX = 0;         // identity: source x = output x − shiftX
         int shiftY = 0;         //           source row = output row − shiftY
         bool wordsAlign = false; // identity and shiftX a multiple of 6
+        bool lumaPairs = false;   // idx[j] = idx[0] + 2j (2:1): neighbours read without a gather
+        bool chromaPairs = false;
     };
     struct Layer
     {
