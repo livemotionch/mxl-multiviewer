@@ -268,6 +268,22 @@ struct Engine::Impl
     };
     std::vector<std::shared_ptr<OverlayFrame const>> overlays;
     std::mutex overlayMu;
+    // Per head, the inputs its layout shows (bit n − 1 for input n), set by the head thread on
+    // every frame. A CPU reader copies the pixels of an input only while a head shows it; the
+    // alarms of the others are taken from the grain in place. All set until a head has run.
+    std::unique_ptr<std::atomic<std::uint64_t>[]> shownInputs;
+
+    bool inputShown(int input) const
+    {
+        for (int head = 0; head < config.outputs; ++head)
+        {
+            if ((shownInputs[static_cast<std::size_t>(head)].load(std::memory_order_relaxed) >> (input - 1)) & 1u)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
     // MV_PREVIEW_MODE=webrtc: the mosaic the heads draw into (§8.4); null in JPEG mode.
     PreviewMosaic* mosaic = nullptr;
 
@@ -279,6 +295,11 @@ struct Engine::Impl
         , images(imagesIn)
     {
         videoRoutes.resize(static_cast<std::size_t>(config.maxInputs));
+        shownInputs = std::make_unique<std::atomic<std::uint64_t>[]>(static_cast<std::size_t>(std::max(1, config.outputs)));
+        for (int head = 0; head < std::max(1, config.outputs); ++head)
+        {
+            shownInputs[static_cast<std::size_t>(head)].store(~0ull);
+        }
         audioRoutes.resize(static_cast<std::size_t>(config.maxInputs));
         snaps.resize(static_cast<std::size_t>(config.maxInputs));
         for (auto& snap : snaps)
@@ -810,7 +831,14 @@ struct Engine::Impl
                     verifyRefs[grain.index] = ref;
                 }
             }
-            if (saved.gpu == nullptr && !useCuda.load() && alphaKey == nullptr)
+            if (saved.gpu == nullptr && !useCuda.load() && alphaKey == nullptr && !layout.fields && !inputShown(input))
+            {
+                // No head shows this input: only the alarms read it, in place and in one pass.
+                scanV210(payload, rowBytes, width, height, 32, scan);
+                scanned = true;
+                saved.rowBytes = rowBytes;
+            }
+            else if (saved.gpu == nullptr && !useCuda.load() && alphaKey == nullptr)
             {
                 // A copy of the packed grain from a small pool (a buffer is free again once
                 // only the pool holds it): unpacking every input completely each frame was
@@ -848,6 +876,7 @@ struct Engine::Impl
                 scanned = true;
                 saved.v210 = std::move(buffer);
                 saved.rowBytes = rowBytes;
+                metrics.inc("grains_copied_total", {{"input", std::to_string(input)}});
             }
             else if (saved.gpu == nullptr)
             {
@@ -1681,6 +1710,15 @@ struct Engine::Impl
                 Bob bob = Bob::Off;
             };
             std::vector<Source> sources;
+            std::uint64_t shownMask = 0;
+            for (auto const& tile : tiles)
+            {
+                if (tile.content == TileContent::Input && tile.input >= 1 && tile.input <= 64)
+                {
+                    shownMask |= 1ull << (tile.input - 1);
+                }
+            }
+            shownInputs[static_cast<std::size_t>(head - 1)].store(shownMask, std::memory_order_relaxed);
             std::uint64_t const frameDur = mxlIndexToTimestamp(&rate, 1);
             std::uint64_t const offset = frameDur * static_cast<std::uint64_t>(config.inputOffsetGrains);
             std::uint64_t const outputTime = when;
@@ -1711,6 +1749,22 @@ struct Engine::Impl
                 if (best != nullptr && target > best->origin + holdNs)
                 {
                     best = nullptr;
+                }
+                if (best != nullptr && best->v210 == nullptr && best->frame == nullptr && best->gpu == nullptr)
+                {
+                    // Read while no head showed the input (alarms only): the newest grain with
+                    // pixels, else black until the reader has copied one (a frame or two after a
+                    // layout change).
+                    SavedGrain const* withPixels = nullptr;
+                    for (auto const& grain : current->grains)
+                    {
+                        if (grain.origin <= target && (grain.v210 != nullptr || grain.frame != nullptr || grain.gpu != nullptr) &&
+                            (withPixels == nullptr || grain.origin > withPixels->origin))
+                        {
+                            withPixels = &grain;
+                        }
+                    }
+                    best = withPixels;
                 }
                 auto const px = rectToPixels(tile.rect, format.width, format.height);
                 Source source;

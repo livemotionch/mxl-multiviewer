@@ -557,5 +557,10 @@ TEST_CASE("freeze hash: the 1.4.6 value, packed, unpacked and while copying")
         V210Scan scan;
         copyV210Scan(pic.data.data(), copy.data(), pic.rowBytes, sz[0], sz[1], 32, scan);
         CHECK(scan.hash == want);
+        V210Scan inPlace;
+        scanV210(pic.data.data(), pic.rowBytes, sz[0], sz[1], 32, inPlace);
+        CHECK(inPlace.hash == want);
+        CHECK(inPlace.sum == scan.sum);
+        CHECK(inPlace.count == scan.count);
     }
 }

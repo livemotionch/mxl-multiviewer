@@ -401,8 +401,13 @@ void scanRows(Source const& source, std::uint8_t* dst, int rowBytes, int width, 
     };
     for (int row = 0; row < height; ++row)
     {
-        auto* line = dst + static_cast<std::size_t>(row) * static_cast<std::size_t>(rowBytes);
-        std::memcpy(line, source(row), static_cast<std::size_t>(rowBytes));
+        std::uint8_t const* line = source(row);
+        if (dst != nullptr)
+        {
+            auto* copy = dst + static_cast<std::size_t>(row) * static_cast<std::size_t>(rowBytes);
+            std::memcpy(copy, line, static_cast<std::size_t>(rowBytes));
+            line = copy;
+        }
         long long const first = static_cast<long long>(row) * width;
         long long const end = first + width;
         for (; nextSum < end; nextSum += sumStep)
@@ -423,6 +428,12 @@ void copyV210Scan(std::uint8_t const* src, std::uint8_t* dst, int rowBytes, int 
 {
     auto const source = [&](int row) { return src + static_cast<std::size_t>(row) * static_cast<std::size_t>(rowBytes); };
     scanRows(source, dst, rowBytes, width, height, sumStep, scan);
+}
+
+void scanV210(std::uint8_t const* src, int rowBytes, int width, int height, int sumStep, V210Scan& scan)
+{
+    auto const source = [&](int row) { return src + static_cast<std::size_t>(row) * static_cast<std::size_t>(rowBytes); };
+    scanRows(source, nullptr, rowBytes, width, height, sumStep, scan);
 }
 
 void weaveV210Scan(std::uint8_t const* top, std::uint8_t const* bottom, std::uint8_t* dst, int rowBytes, int width, int height, int sumStep, V210Scan& scan)

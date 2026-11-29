@@ -62,6 +62,8 @@ struct V210Scan
     std::uint64_t hash = 0;
 };
 void copyV210Scan(std::uint8_t const* src, std::uint8_t* dst, int rowBytes, int width, int height, int sumStep, V210Scan& scan);
+// The same numbers without the copy, in one pass over the grain (an input no head shows).
+void scanV210(std::uint8_t const* src, int rowBytes, int width, int height, int sumStep, V210Scan& scan);
 // Interlaced input (1.4.4): two field grains of height/2 lines each (MXL stores an interlaced
 // flow as fields), woven into one frame of `height` lines: `top` gives the even lines (0, 2, …),
 // `bottom` the odd ones. weaveV210Scan() takes the same alarm numbers as copyV210Scan() of the
