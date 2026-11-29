@@ -1,0 +1,4 @@
+{"url": "http://<vm>:8080/?overlay=1", "size": "1920x1080", "seconds": 20.0, "video": [1920, 1080], "fps": 38.8, "cpu_pct": {"browser": 4.3, "?": 86.0}, "cpu_pct_total": 90.4, "draw_ms_mean": 0.426, "draw_ms_p95": 0.6, "feed_bytes_per_s": 43886}
+{"url": "http://<vm>:8080/?overlay=0", "size": "1920x1080", "seconds": 20.0, "video": [1920, 1080], "fps": 38.1, "cpu_pct": {"?": 58.7}, "cpu_pct_total": 58.7, "draw_ms_mean": null, "draw_ms_p95": null, "feed_bytes_per_s": 43653}
+{"url": "http://<vm>:8080/?overlay=1", "size": "640x360", "seconds": 20.0, "video": [1920, 1080], "fps": 37.2, "cpu_pct": {"?": 47.7}, "cpu_pct_total": 47.7, "draw_ms_mean": 0.411, "draw_ms_p95": 0.6, "feed_bytes_per_s": 43647}
+{"url": "http://<vm>:8080/?overlay=0", "size": "640x360", "seconds": 20.0, "video": [1920, 1080], "fps": 36.6, "cpu_pct": {"browser": 3.9, "?": 36.6}, "cpu_pct_total": 40.5, "draw_ms_mean": null, "draw_ms_p95": null, "feed_bytes_per_s": 43738}

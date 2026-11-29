@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <poll.h>
 #include <sstream>
@@ -31,6 +32,35 @@ std::string lower(std::string text)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     return text;
+}
+
+// One unmasked WebSocket frame (RFC 6455): text (0x81) or binary (0x82), any length.
+std::string wsFrame(std::string const& data, bool binary)
+{
+    std::string frame;
+    frame.reserve(data.size() + 10);
+    frame.push_back(static_cast<char>(binary ? 0x82 : 0x81));
+    auto const n = static_cast<std::uint64_t>(data.size());
+    if (n < 126)
+    {
+        frame.push_back(static_cast<char>(n));
+    }
+    else if (n < 65536)
+    {
+        frame.push_back(static_cast<char>(126));
+        frame.push_back(static_cast<char>((n >> 8) & 0xff));
+        frame.push_back(static_cast<char>(n & 0xff));
+    }
+    else
+    {
+        frame.push_back(static_cast<char>(127));
+        for (int shift = 56; shift >= 0; shift -= 8)
+        {
+            frame.push_back(static_cast<char>((n >> shift) & 0xff));
+        }
+    }
+    frame += data;
+    return frame;
 }
 
 bool sendAll(int fd, char const* data, std::size_t size)
@@ -88,7 +118,9 @@ struct HttpServer::Impl
         int fd = -1;
         bool websocket = false;
         std::string buffer;
+        std::string channel{};
     };
+    std::map<std::string, std::uint64_t> sentBytes;
     std::mutex connMu;
     std::vector<Conn> conns;
 
@@ -116,7 +148,7 @@ struct HttpServer::Impl
                 if (fd >= 0)
                 {
                     std::lock_guard lock{connMu};
-                    conns.push_back(Conn{fd, false, {}});
+                    conns.push_back(Conn{fd, false, {}, {}});
                 }
             }
             struct Job
@@ -225,7 +257,7 @@ struct HttpServer::Impl
                     jobs.push_back(Job{conn.fd, std::move(request)});
                 }
             }
-            std::vector<int> upgraded;
+            std::vector<std::pair<int, std::string>> upgraded;
             for (auto const& job : jobs)
             {
                 HttpResponse response;
@@ -247,7 +279,12 @@ struct HttpServer::Impl
                     }
                     else
                     {
-                        upgraded.push_back(job.fd);
+                        if (!response.body.empty())
+                        {
+                            auto const frame = wsFrame(response.body, false);
+                            sendAll(job.fd, frame.data(), frame.size());
+                        }
+                        upgraded.emplace_back(job.fd, response.channel);
                     }
                     continue;
                 }
@@ -266,9 +303,13 @@ struct HttpServer::Impl
                 std::lock_guard lock{connMu};
                 for (auto& conn : conns)
                 {
-                    if (std::find(upgraded.begin(), upgraded.end(), conn.fd) != upgraded.end())
+                    for (auto const& [fd, channel] : upgraded)
                     {
-                        conn.websocket = true;
+                        if (fd == conn.fd)
+                        {
+                            conn.websocket = true;
+                            conn.channel = channel;
+                        }
                     }
                 }
             }
@@ -364,26 +405,27 @@ int HttpServer::port() const
 
 void HttpServer::broadcast(std::string const& text)
 {
-    std::vector<std::uint8_t> frame;
-    frame.push_back(0x81);
-    if (text.size() < 126)
-    {
-        frame.push_back(static_cast<std::uint8_t>(text.size()));
-    }
-    else
-    {
-        frame.push_back(126);
-        frame.push_back(static_cast<std::uint8_t>((text.size() >> 8) & 0xff));
-        frame.push_back(static_cast<std::uint8_t>(text.size() & 0xff));
-    }
-    frame.insert(frame.end(), text.begin(), text.end());
+    broadcastTo("", text, false);
+}
+
+void HttpServer::broadcastTo(std::string const& channel, std::string const& data, bool binary)
+{
+    auto const frame = wsFrame(data, binary);
     std::lock_guard lock{impl_->connMu};
     for (auto& conn : impl_->conns)
     {
-        if (conn.websocket)
+        if (conn.websocket && conn.channel == channel)
         {
-            sendAll(conn.fd, reinterpret_cast<char const*>(frame.data()), frame.size());
+            sendAll(conn.fd, frame.data(), frame.size());
+            impl_->sentBytes[channel] += frame.size();
         }
     }
+}
+
+std::uint64_t HttpServer::channelBytes(std::string const& channel) const
+{
+    std::lock_guard lock{impl_->connMu};
+    auto const it = impl_->sentBytes.find(channel);
+    return it == impl_->sentBytes.end() ? 0 : it->second;
 }
 } // namespace mv

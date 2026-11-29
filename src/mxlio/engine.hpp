@@ -47,6 +47,10 @@ public:
     // Updates gpu_memory_bytes (cudaMemGetInfo). The caller rate-limits it (main loop: every 30 s);
     // start() samples once. No-op on the CPU backend.
     void sampleGpuMemory();
+    // Browser-overlay feed (docs/browser-overlays.md): every message goes to sink (set before
+    // start()); feedWelcome() is the newest layout and state of each head for a new client.
+    void setFeedSink(std::function<void(std::string const& data, bool binary)> sink);
+    [[nodiscard]] std::string feedWelcome() const;
 
 private:
     struct Impl;

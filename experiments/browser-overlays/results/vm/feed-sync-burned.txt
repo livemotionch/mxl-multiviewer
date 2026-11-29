@@ -1,0 +1,1 @@
+{"welcome": {"msgs_per_s": 0.038461538461538464, "bytes_per_s": 160.30769230769232}, "m": {"msgs_per_s": 49.80769230769231, "bytes_per_s": 24271.96153846154}, "state": {"msgs_per_s": 1.5, "bytes_per_s": 1743.3076923076924}, "layout": {"msgs_per_s": 0.23076923076923078, "bytes_per_s": 2117.5}}

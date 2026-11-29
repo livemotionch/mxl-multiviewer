@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mosaic-only multiview</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #stage { position: absolute; inset: 0; }
+  video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  canvas#overlay { position: absolute; pointer-events: none; }
+  #hud { position: absolute; left: 4px; top: 4px; font: 11px/1.3 monospace; color: #8f8; background: #000a; padding: 2px 4px; display: none; white-space: pre; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="video" autoplay muted playsinline></video>
+  <canvas id="overlay"></canvas>
+  <div id="hud"></div>
+</div>
+<script src="overlay.js"></script>
+</body>
+</html>

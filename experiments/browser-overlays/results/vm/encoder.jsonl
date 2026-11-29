@@ -1,0 +1,5 @@
+{"label": "encoder burned 1920x1080p50 6000k", "seconds": 20.0, "cpu_pct": {"other (tile workers, http, main)": 95.4}, "cpu_pct_total": 95.4}
+{"label": "encoder mosaic 1920x1080p50 6000k", "seconds": 20.0, "cpu_pct": {"other (tile workers, http, main)": 76.3}, "cpu_pct_total": 76.3}
+{"label": "encoder burned 960x540p50 2000k", "seconds": 20.0, "cpu_pct": {"other (tile workers, http, main)": 32.1}, "cpu_pct_total": 32.1}
+{"label": "encoder mosaic 960x540p50 2000k", "seconds": 20.0, "cpu_pct": {"other (tile workers, http, main)": 27.0}, "cpu_pct_total": 27.0}
+ENC_DONE

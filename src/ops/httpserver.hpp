@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -23,6 +24,8 @@ struct HttpResponse
     std::string contentType = "text/plain";
     std::string body;
     bool websocket = false;
+    // WebSocket channel ("" is /api/v1/events); body, when set, is sent as the first text message.
+    std::string channel{};
     // Extra response headers (CSP of the widget routes, CORS of /widgets).
     std::vector<std::pair<std::string, std::string>> headers{};
 };
@@ -41,6 +44,10 @@ public:
     void stop();
     [[nodiscard]] int port() const;
     void broadcast(std::string const& text);
+    // To the WebSockets of one channel only; binary sends an opcode 2 frame.
+    void broadcastTo(std::string const& channel, std::string const& data, bool binary = false);
+    // Bytes sent on a channel since start (frames included).
+    [[nodiscard]] std::uint64_t channelBytes(std::string const& channel) const;
 
 private:
     struct Impl;
