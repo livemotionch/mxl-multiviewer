@@ -127,7 +127,7 @@ Precedence is environment, then `MV_CONFIG_FILE` (one flat JSON object of string
 | `MV_PREVIEW_WIDTH` | `480` | no |
 | `MV_PREVIEW_MODE` | `jpeg` (`webrtc`) | yes |
 | `MV_SIMD` | empty (best of `avx2`, `sse4`, `scalar`) | yes |
-| `MV_IN_PLACE` | `1` (`0`: CPU readers always copy grains) | yes |
+| `MV_IN_PLACE` | `1` (`0`: CPU readers always copy grains, §5.3) | yes |
 | `PREVIEW_PUBLISH_URL` | empty (built-in MediaMTX) | yes |
 | `PREVIEW_PATH_PREFIX` | `mxl-multiviewer` | yes |
 | `PREVIEW_WHEP_URL` | empty (built-in MediaMTX) | yes |
