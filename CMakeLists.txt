@@ -42,6 +42,8 @@ add_library(mv-core STATIC
     src/media/v210.cpp
     src/media/interlace.cpp
     src/media/scale.cpp
+    src/media/v210kernels.cpp
+    src/media/compose.cpp
     src/media/ppm.cpp
     src/media/alarm.cpp
     src/media/audioring.cpp
@@ -103,11 +105,16 @@ if(MV_BUILD_TESTS)
         tests/unit/test_control.cpp
         tests/unit/test_image.cpp
         tests/unit/test_preview.cpp
+        tests/unit/test_compose.cpp
     )
     target_include_directories(unit-tests PRIVATE src third_party)
     target_link_libraries(unit-tests PRIVATE mv-core)
     target_compile_options(unit-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
     add_test(NAME unit-tests COMMAND unit-tests)
+    # One-thread timings of the CPU compositor per scene (docs/performance.md).
+    add_executable(mxl-mv-compose-bench tests/tools/compose_bench.cpp)
+    target_include_directories(mxl-mv-compose-bench PRIVATE src third_party)
+    target_link_libraries(mxl-mv-compose-bench PRIVATE mv-core)
 endif()
 
 find_package(mxl CONFIG QUIET)

@@ -96,14 +96,7 @@ void clearPlane(std::uint16_t* data, std::size_t count, std::uint16_t value)
 #endif
 }
 
-// A sample position of bilerp()/bilerpBob() as two indices and the weight of the second one
-// in 1/1024 steps.
-struct Tap
-{
-    int i0 = 0;
-    int i1 = 0;
-    std::uint32_t w = 0;
-};
+} // namespace
 
 Tap linearTap(float v, int size)
 {
@@ -119,6 +112,8 @@ Tap bobTap(float v, int size, int parity)
     return Tap{rows.y0, rows.y1, static_cast<std::uint32_t>(std::lround(rows.f * 1024.f))};
 }
 
+namespace
+{
 std::uint16_t mix(std::uint16_t const* line0, std::uint16_t const* line1, Tap const& x, std::uint32_t wy)
 {
     std::uint32_t const top = line0[x.i0] * (1024u - x.w) + line0[x.i1] * x.w;

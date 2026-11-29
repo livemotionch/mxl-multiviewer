@@ -8,6 +8,7 @@
 #include "media/cuda_compose.hpp"
 #include "media/flowtext.hpp"
 #include "media/interlace.hpp"
+#include "media/compose.hpp"
 #include "media/jpeg.hpp"
 #include "media/overlay.hpp"
 #include "media/ppm.hpp"
@@ -195,25 +196,6 @@ std::string readFlowDef(mxlInstance instance, std::string const& flowId)
     }
     buffer.resize(std::strlen(buffer.c_str()));
     return buffer;
-}
-
-// Limited-range black into a rectangle of the canvas: letterbox areas of fit tiles (§5.5).
-void fillBlack(Frame422& canvas, PixelRect const& rect)
-{
-    int const cw = canvas.chromaWidth();
-    int const x0 = std::clamp(rect.x, 0, canvas.width);
-    int const x1 = std::clamp(rect.x + rect.w, 0, canvas.width);
-    for (int y = std::max(0, rect.y); y < std::min(canvas.height, rect.y + rect.h); ++y)
-    {
-        std::fill(canvas.y.begin() + y * canvas.width + x0, canvas.y.begin() + y * canvas.width + x1, std::uint16_t{64});
-        int const c0 = std::min(cw, (x0 + 1) / 2);
-        int const c1 = std::min(cw, x1 / 2);
-        if (c1 > c0)
-        {
-            std::fill(canvas.cb.begin() + y * cw + c0, canvas.cb.begin() + y * cw + c1, std::uint16_t{512});
-            std::fill(canvas.cr.begin() + y * cw + c0, canvas.cr.begin() + y * cw + c1, std::uint16_t{512});
-        }
-    }
 }
 
 bool allowedRate(int num, int den)
@@ -1607,8 +1589,6 @@ struct Engine::Impl
         std::string formatToken = format.token();
         mxlRational rate{format.rateNum, format.rateDen};
         std::uint64_t index = mxlGetCurrentIndex(&rate);
-        Frame422 canvas;
-        canvas.allocate(format.width, format.height, false);
         Frame422 coveredBackground;
         // Bumped whenever coveredBackground is redrawn: the GPU keeps its copy until then.
         std::uint64_t backgroundVersion = 0;
@@ -1618,9 +1598,16 @@ struct Engine::Impl
         int previewDiv = 0;
         // WebRTC mode: this head's picture at its mosaic size (NV12).
         std::vector<std::uint8_t> previewTile;
-        // CPU backend: tile workers, their images (reused), and the overlay in YCbCr.
+        // CPU backend: tile workers, images of unpacked tiles (reused), the overlay in YCbCr, the
+        // row compositor and its strips.
         TaskPool tilePool(std::clamp(std::thread::hardware_concurrency() / 2, 1u, 16u), "mv-tile" + std::to_string(head));
         std::vector<Frame422> tileImages;
+        RowCompositor rowCompositor;
+        int const maxStrips = static_cast<int>(std::clamp(std::thread::hardware_concurrency() / 2, 1u, 16u)) + 1;
+        std::vector<RowCompositor::Scratch> scratch(static_cast<std::size_t>(maxStrips));
+        int strips = 1;
+        int slowFrames = 0;
+        int quickFrames = 0;
         PreparedOverlay prepared;
         std::uint64_t preparedVersion = 0;
         OutputView view = runtime.output(head);
@@ -1655,7 +1642,6 @@ struct Engine::Impl
                     format = runtime.headFormat(head);
                     formatToken = format.token();
                     rate = mxlRational{format.rateNum, format.rateDen};
-                    canvas.allocate(format.width, format.height, false);
                     index = mxlGetCurrentIndex(&rate);
                     view.videoFlowId = videoFlow;
                     view.audioFlowId = audioWriter != nullptr ? audioFlow : "";
@@ -1859,62 +1845,74 @@ struct Engine::Impl
             }
             if (!cudaFrame)
             {
-                // Each tile into its own reused image on the pool, then blitted in z order (a
-                // keyed tile blended over what is below it).
+                // §5.4–5.5 on the CPU: the frame as layers in z order, drawn row by row straight
+                // into the output grain (src/media/compose.cpp): only what is visible, the source
+                // lines each row reads, the overlay's spans. An unpacked frame (a keyed v210a
+                // source, or a CUDA fallback) is scaled into its own image first, on the pool.
+                auto const drawStart = std::chrono::steady_clock::now();
+                ComposeFrame frame;
+                frame.width = format.width;
+                frame.height = format.height;
+                frame.bgY = bg.y;
+                frame.bgCb = bg.cb;
+                frame.bgCr = bg.cr;
+                if (coveredBackground.width == format.width && coveredBackground.height == format.height)
+                {
+                    frame.background = &coveredBackground;
+                }
                 if (tileImages.size() < sources.size())
                 {
                     tileImages.resize(sources.size());
                 }
                 std::vector<std::function<void()>> jobs;
-                jobs.reserve(sources.size());
-                for (std::size_t i = 0; i < sources.size(); ++i)
-                {
-                    jobs.emplace_back([&source = sources[i], &image = tileImages[i]] {
-                        int const w = std::max(2, source.place.dst.w);
-                        int const h = std::max(1, source.place.dst.h);
-                        // A keyed source (v210a) is scaled into a layer with its key, which
-                        // blitTile() lays over the canvas below in z order.
-                        bool const keyed = source.frame != nullptr && source.frame->hasAlpha && !source.frame->a.empty();
-                        if (image.width != w || image.height != h || image.hasAlpha != keyed)
-                        {
-                            image.allocate(w, h, keyed);
-                        }
-                        Placement local = source.place;
-                        local.dst = {0, 0, w, h};
-                        if (source.v210 != nullptr)
-                        {
-                            scaleV210Into(image, local, V210View{source.v210->data(), source.rowBytes, source.width, source.height}, source.bob);
-                        }
-                        else if (source.frame != nullptr)
-                        {
-                            scaleInto(image, local, *source.frame, source.bob);
-                        }
-                        else
-                        {
-                            image.fill(64, 512, 512);
-                        }
-                    });
-                }
-                tilePool.run(jobs);
-                if (coveredBackground.width == canvas.width && coveredBackground.height == canvas.height)
-                {
-                    canvas.y = coveredBackground.y;
-                    canvas.cb = coveredBackground.cb;
-                    canvas.cr = coveredBackground.cr;
-                }
-                else
-                {
-                    canvas.fill(bg.y, bg.cb, bg.cr);
-                }
                 for (std::size_t i = 0; i < sources.size(); ++i)
                 {
                     auto const& source = sources[i];
                     if (source.place.dst.x != source.rect.x || source.place.dst.y != source.rect.y || source.place.dst.w != source.rect.w ||
                         source.place.dst.h != source.rect.h)
                     {
-                        fillBlack(canvas, source.rect);
+                        ComposeLayer bars;
+                        bars.kind = ComposeLayer::Kind::Fill;
+                        bars.dst = source.rect;
+                        frame.layers.push_back(bars);
                     }
-                    blitTile(canvas, source.place.dst, tileImages[i]);
+                    ComposeLayer layer;
+                    if (source.v210 != nullptr)
+                    {
+                        layer.kind = ComposeLayer::Kind::Packed;
+                        layer.place = source.place;
+                        layer.src = V210View{source.v210->data(), source.rowBytes, source.width, source.height};
+                        layer.bob = source.bob;
+                    }
+                    else if (source.frame != nullptr)
+                    {
+                        jobs.emplace_back([&source, &image = tileImages[i]] {
+                            int const w = std::max(2, source.place.dst.w);
+                            int const h = std::max(1, source.place.dst.h);
+                            // A keyed source (v210a) becomes a layer with its key, laid over what is below.
+                            bool const keyed = source.frame->hasAlpha && !source.frame->a.empty();
+                            if (image.width != w || image.height != h || image.hasAlpha != keyed)
+                            {
+                                image.allocate(w, h, keyed);
+                            }
+                            Placement local = source.place;
+                            local.dst = {0, 0, w, h};
+                            scaleInto(image, local, *source.frame, source.bob);
+                        });
+                        layer.kind = ComposeLayer::Kind::Image;
+                        layer.dst = source.place.dst;
+                        layer.image = &tileImages[i];
+                    }
+                    else
+                    {
+                        layer.kind = ComposeLayer::Kind::Fill;
+                        layer.dst = {source.place.dst.x, source.place.dst.y, std::max(2, source.place.dst.w), std::max(1, source.place.dst.h)};
+                    }
+                    frame.layers.push_back(layer);
+                }
+                if (!jobs.empty())
+                {
+                    tilePool.run(jobs);
                 }
                 if (withOverlay)
                 {
@@ -1922,7 +1920,7 @@ struct Engine::Impl
                     // ran for CUDA); the blend is integer and skips clear pixels.
                     if (overlayFrame->prepared != nullptr)
                     {
-                        blendOverlay(canvas, *overlayFrame->prepared);
+                        frame.overlay = overlayFrame->prepared.get();
                     }
                     else
                     {
@@ -1931,10 +1929,51 @@ struct Engine::Impl
                             prepared = prepareOverlay(overlayFrame->rgba.data(), overlayFrame->width, overlayFrame->height, overlayFrame->width * 4);
                             preparedVersion = overlayFrame->version;
                         }
-                        blendOverlay(canvas, prepared);
+                        frame.overlay = &prepared;
                     }
                 }
-                packV210(canvas, out, static_cast<int>(v210RowBytes(format.width)));
+                int const outRowBytes = static_cast<int>(v210RowBytes(format.width));
+                if (rowCompositor.plan(frame))
+                {
+                    // One thread while a frame takes less than 70 % of the interval; strips on the
+                    // tile workers only to keep up, and back to fewer once one thread would do.
+                    int const height = format.height;
+                    if (strips <= 1)
+                    {
+                        rowCompositor.draw(out, outRowBytes, 0, height, scratch[0]);
+                    }
+                    else
+                    {
+                        std::vector<std::function<void()>> bands;
+                        int const step = (height + strips - 1) / strips;
+                        for (int s = 0; s < strips; ++s)
+                        {
+                            bands.emplace_back([&, s] { rowCompositor.draw(out, outRowBytes, s * step, std::min(height, (s + 1) * step), scratch[static_cast<std::size_t>(s)]); });
+                        }
+                        tilePool.run(bands);
+                    }
+                }
+                else
+                {
+                    composeReference(frame, out, outRowBytes);
+                }
+                double const drawMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - drawStart).count();
+                double const intervalMs = 1000.0 * format.rateDen / std::max(1, format.rateNum);
+                slowFrames = drawMs > 0.7 * intervalMs ? slowFrames + 1 : 0;
+                // Strips cost CPU (wake-ups, cache): drop one when the frame would fit on fewer.
+                quickFrames = drawMs * strips < 0.5 * intervalMs * std::max(1, strips - 1) ? quickFrames + 1 : 0;
+                if (slowFrames >= 3 && strips < maxStrips)
+                {
+                    ++strips;
+                    slowFrames = 0;
+                    quickFrames = 0;
+                }
+                else if (quickFrames >= 250 && strips > 1)
+                {
+                    --strips;
+                    quickFrames = 0;
+                }
+                metrics.set("compose_strips", {{"head", std::to_string(head)}}, strips);
             }
             if (videoWriter != nullptr)
             {
@@ -2021,14 +2060,16 @@ struct Engine::Impl
                     }
                     else
                     {
-                        // In bands on the tile workers: one thread took about 30 ms for a 1080p head.
+                        // From the packed output; in bands on the tile workers (one thread took about
+                        // 30 ms for a 1080p head from the planar canvas of 1.4.6).
+                        V210View const picture{out, static_cast<int>(v210RowBytes(format.width)), format.width, format.height};
                         std::vector<std::function<void()>> bands;
                         int const rows = region.h / 2;
                         int const step = std::max(1, (rows + 7) / 8);
                         for (int row = 0; row < rows; row += step)
                         {
-                            bands.emplace_back([&canvas, &previewTile, region, row, step] {
-                                scaleToNv12(canvas, region.w, region.h, previewTile.data(), row, row + step);
+                            bands.emplace_back([&picture, &previewTile, region, row, step] {
+                                scaleV210ToNv12(picture, region.w, region.h, previewTile.data(), row, row + step);
                             });
                         }
                         tilePool.run(bands);
@@ -2040,11 +2081,9 @@ struct Engine::Impl
                 }
                 else
                 {
-                    // CUDA: sample the written grain at preview size; a full unpack of the
-                    // output on this thread made frames late.
-                    runtime.setPreview(head, cudaFrame ? encodePreviewJpeg(out, static_cast<int>(v210RowBytes(format.width)), format.width, format.height,
-                                                             config.previewWidth, 60)
-                                                       : encodePreviewJpeg(canvas, config.previewWidth, 60));
+                    // Both backends sample the written grain at preview size (the same samples as the
+                    // planar canvas of 1.4.6); a full unpack of the output made frames late.
+                    runtime.setPreview(head, encodePreviewJpeg(out, static_cast<int>(v210RowBytes(format.width)), format.width, format.height, config.previewWidth, 60));
                 }
                 metrics.observe("preview_seconds", {{"head", std::to_string(head)}},
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - previewStart).count());

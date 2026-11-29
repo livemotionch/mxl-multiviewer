@@ -2,6 +2,7 @@
 
 #include "config/config.hpp"
 #include "media/frame.hpp"
+#include "media/scale.hpp"
 
 #include <cstdint>
 #include <mutex>
@@ -51,6 +52,9 @@ std::string previewHlsUrl(Config const& cfg);
 // the interleaved CbCr rows), by area average. width and height are even. Only the 2×2 block rows
 // [blockRowBegin, blockRowEnd) are written (the default: all), so bands can run in parallel.
 void scaleToNv12(Frame422 const& src, int width, int height, std::uint8_t* nv12, int blockRowBegin = 0, int blockRowEnd = -1);
+// The same samples from a packed v210 picture (the CPU backend's output grain): each block row
+// unpacks only the source lines under it.
+void scaleV210ToNv12(V210View const& src, int width, int height, std::uint8_t* nv12, int blockRowBegin = 0, int blockRowEnd = -1);
 
 // The mosaic as NV12 in host memory. Head threads put their picture at the preview rate; the
 // encoder thread copies the whole canvas. Areas no head covers are black.

@@ -54,6 +54,19 @@ struct V210View
 // placement touches are unpacked.
 void scaleV210Into(Frame422& dst, Placement const& place, V210View const& src, Bob bob);
 
+// A sample position of the bilinear scaler as two indices and the weight of the second one in
+// 1/1024 steps: scaleV210Into() and the row compositor take their taps from these.
+struct Tap
+{
+    int i0 = 0;
+    int i1 = 0;
+    std::uint32_t w = 0;
+};
+// Position v (pixel centres) on an axis of `size` samples, clamped to it.
+Tap linearTap(float v, int size);
+// Frame row v of an interlaced source, from the lines of field `parity` only (bob).
+Tap bobTap(float v, int size, int parity);
+
 void blendStraightRgba(Frame422& canvas, std::uint8_t const* rgba, int stride);
 
 // blendStraightRgba() split in two: prepareOverlay() converts the overlay once (when it
