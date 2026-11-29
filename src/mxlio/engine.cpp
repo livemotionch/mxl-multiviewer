@@ -2118,15 +2118,16 @@ struct Engine::Impl
                 double const drawMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - drawStart).count();
                 double const intervalMs = 1000.0 * format.rateDen / std::max(1, format.rateNum);
                 slowFrames = drawMs > 0.7 * intervalMs ? slowFrames + 1 : 0;
-                // Strips cost CPU (wake-ups, cache): drop one when the frame would fit on fewer.
-                quickFrames = drawMs * strips < 0.5 * intervalMs * std::max(1, strips - 1) ? quickFrames + 1 : 0;
+                // Strips cost CPU (wake-ups, cache): drop one when the frame would fit on one strip
+                // fewer within 60 % of the interval (the time on one strip is at most wall × strips).
+                quickFrames = strips > 1 && drawMs * strips < 0.6 * intervalMs * (strips - 1) ? quickFrames + 1 : 0;
                 if (slowFrames >= 3 && strips < maxStrips)
                 {
                     ++strips;
                     slowFrames = 0;
                     quickFrames = 0;
                 }
-                else if (quickFrames >= 250 && strips > 1)
+                else if (quickFrames >= 100 && strips > 1)
                 {
                     --strips;
                     quickFrames = 0;
