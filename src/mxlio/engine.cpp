@@ -62,6 +62,34 @@ struct Route
     std::string senderId;
 };
 
+// An MXL instance and a flow reader, shared by the reader thread and the grains it keeps in
+// place: a ring stays mapped until no head draws from it any more (releases take the
+// instance's lock, so the last holder may be a head thread).
+struct InstanceHold
+{
+    mxlInstance instance = nullptr;
+    ~InstanceHold()
+    {
+        if (instance != nullptr)
+        {
+            mxlDestroyInstance(instance);
+        }
+    }
+};
+
+struct ReaderHold
+{
+    std::shared_ptr<InstanceHold> owner;
+    mxlFlowReader reader = nullptr;
+    ~ReaderHold()
+    {
+        if (reader != nullptr && owner != nullptr && owner->instance != nullptr)
+        {
+            mxlReleaseFlowReader(owner->instance, reader);
+        }
+    }
+};
+
 struct SavedGrain
 {
     // CUDA backend: `gpu` (uploaded and unpacked on the device), `frame` only when the
@@ -70,6 +98,12 @@ struct SavedGrain
     std::shared_ptr<Frame422> frame;
     std::shared_ptr<CudaFrame const> gpu;
     std::shared_ptr<std::vector<std::uint8_t> const> v210;
+    // CPU backend: the packed frame the compositor reads, v210's copy or (in place) the grain
+    // in the writer's ring, kept mapped by `ring`. A ring grain is valid until the writer laps
+    // it: the composer takes it only while it is younger than ringGrains − 4 grains.
+    std::uint8_t const* packed = nullptr;
+    std::shared_ptr<ReaderHold const> ring;
+    std::uint32_t ringGrains = 0;
     int rowBytes = 0;
     std::uint64_t index = 0;
     std::uint64_t origin = 0;
@@ -426,10 +460,17 @@ struct Engine::Impl
     {
         mxlInstance instance = nullptr;
         mxlFlowReader video = nullptr;
+        // Owners of the two: grains read in place hold them too (see SavedGrain::ring).
+        std::shared_ptr<InstanceHold> instanceHold;
+        std::shared_ptr<ReaderHold> videoHold;
         // CUDA locks the reader's grain memory; unlock it before the reader unmaps it.
         auto const releaseVideo = [&] {
             cudaReleaseHostMemory();
-            mxlReleaseFlowReader(instance, video);
+            videoHold.reset();
+        };
+        auto const destroyInstance = [&] {
+            instanceHold.reset();
+            instance = nullptr;
         };
         std::string openKey;
         // The route the grains in the snapshot came from: a re-route drops them at once.
@@ -438,8 +479,11 @@ struct Engine::Impl
         std::string metaKey;
         int backoff = 250;
         AlarmSet alarms;
-        // CPU backend: buffers for copies of the packed grains (see SavedGrain::v210).
-        std::vector<std::shared_ptr<std::vector<std::uint8_t>>> grainPool;
+        // MV_IN_PLACE=0: always copy (for comparison).
+        bool const inPlaceOff = [] {
+            char const* v = std::getenv("MV_IN_PLACE");
+            return v != nullptr && std::string(v) == "0";
+        }();
         // Interlaced input on the paths that need a whole packed frame in host memory (a key, the
         // CUDA fallback, the alarm check): the two fields woven (reused).
         std::vector<std::uint8_t> wovenFill;
@@ -465,8 +509,43 @@ struct Engine::Impl
         // frames old, `no_signal` after MV_HOLD_MS. Until then black, freeze, and format keep
         // their state: a slow or jittery source (below 20 fps, a mirror, a loaded host) misses
         // the 50 ms wait between grains, and clearing them then kept those alarms from rising.
+        // CPU backend: buffers for copies of the packed grains (see SavedGrain::v210).
+        std::vector<std::shared_ptr<std::vector<std::uint8_t>>> grainPool;
+        auto const poolBuffer = [&](std::size_t bytes) {
+            std::shared_ptr<std::vector<std::uint8_t>> buffer;
+            for (auto const& candidate : grainPool)
+            {
+                if (candidate.use_count() == 1)
+                {
+                    buffer = candidate;
+                    break;
+                }
+            }
+            if (buffer == nullptr)
+            {
+                buffer = std::make_shared<std::vector<std::uint8_t>>();
+                if (grainPool.size() < 20)
+                {
+                    grainPool.push_back(buffer);
+                }
+            }
+            buffer->resize(bytes);
+            return buffer;
+        };
         auto const staleState = [&](std::shared_ptr<Snap> const& snap) {
             auto const now = mxlGetTime();
+            if (!snap->grains.empty() && snap->grains.back().ring != nullptr)
+            {
+                // The writer stalls: the last grain must hold (MV_HOLD_MS) longer than the ring
+                // keeps it, so it is copied once, while the writer does not write.
+                auto& last = snap->grains.back();
+                auto buffer = poolBuffer(static_cast<std::size_t>(last.rowBytes) * static_cast<std::size_t>(last.height));
+                std::memcpy(buffer->data(), last.packed, buffer->size());
+                last.packed = buffer->data();
+                last.v210 = std::move(buffer);
+                last.ring.reset();
+                last.ringGrains = 0;
+            }
             if (snap->grains.empty() || now > snap->grains.back().origin + holdNs)
             {
                 // A later `unsupported` is logged and counted again.
@@ -575,11 +654,7 @@ struct Engine::Impl
                     releaseVideo();
                     video = nullptr;
                 }
-                if (instance != nullptr)
-                {
-                    mxlDestroyInstance(instance);
-                    instance = nullptr;
-                }
+                destroyInstance();
                 openKey.clear();
                 idleAlarms(next, false);
                 publishState(next);
@@ -610,11 +685,13 @@ struct Engine::Impl
                     releaseVideo();
                     video = nullptr;
                 }
+                destroyInstance();
+                instance = mxlCreateInstance(domain->path.c_str(), nullptr);
                 if (instance != nullptr)
                 {
-                    mxlDestroyInstance(instance);
+                    instanceHold = std::make_shared<InstanceHold>();
+                    instanceHold->instance = instance;
                 }
-                instance = mxlCreateInstance(domain->path.c_str(), nullptr);
                 openKey.clear();
             }
             if (instance == nullptr)
@@ -641,6 +718,9 @@ struct Engine::Impl
                     backoff = std::min(5000, backoff * 2);
                     continue;
                 }
+                videoHold = std::make_shared<ReaderHold>();
+                videoHold->owner = instanceHold;
+                videoHold->reader = video;
                 openKey = key;
                 backoff = 250;
             }
@@ -831,37 +911,38 @@ struct Engine::Impl
                     verifyRefs[grain.index] = ref;
                 }
             }
-            if (saved.gpu == nullptr && !useCuda.load() && alphaKey == nullptr && !layout.fields && !inputShown(input))
+            // In place (CPU backend): the compositor reads the grain in the writer's ring, without a
+            // copy, when the ring outlasts the input offset by a margin (200 ms at 50p is enough)
+            // and the writer is not ahead of the clock; a head takes it only while it is younger
+            // than the ring less 4 grains.
+            std::uint32_t const ringGrains = info.config.discrete.grainCount;
+            std::uint64_t const nowIndex = mxlTimestampToIndex(&grainRate, mxlGetTime());
+            bool const ringSafe = videoHold != nullptr && ringGrains >= 8u + static_cast<std::uint32_t>(std::max(0, config.inputOffsetGrains)) &&
+                                  nowIndex != MXL_UNDEFINED_INDEX && info.runtime.headIndex <= nowIndex + 2 && !inPlaceOff;
+            bool const cpuPacked = saved.gpu == nullptr && !useCuda.load() && alphaKey == nullptr;
+            if (cpuPacked && !layout.fields && !inputShown(input))
             {
                 // No head shows this input: only the alarms read it, in place and in one pass.
                 scanV210(payload, rowBytes, width, height, 32, scan);
                 scanned = true;
                 saved.rowBytes = rowBytes;
             }
-            else if (saved.gpu == nullptr && !useCuda.load() && alphaKey == nullptr)
+            else if (cpuPacked && !layout.fields && ringSafe)
+            {
+                scanV210(payload, rowBytes, width, height, 32, scan);
+                scanned = true;
+                saved.packed = payload;
+                saved.ring = videoHold;
+                saved.ringGrains = ringGrains;
+                saved.rowBytes = rowBytes;
+            }
+            else if (cpuPacked)
             {
                 // A copy of the packed grain from a small pool (a buffer is free again once
                 // only the pool holds it): unpacking every input completely each frame was
                 // the largest cost of the CPU backend, and the compositor needs only the
                 // source lines a tile touches.
-                std::shared_ptr<std::vector<std::uint8_t>> buffer;
-                for (auto const& candidate : grainPool)
-                {
-                    if (candidate.use_count() == 1)
-                    {
-                        buffer = candidate;
-                        break;
-                    }
-                }
-                if (buffer == nullptr)
-                {
-                    buffer = std::make_shared<std::vector<std::uint8_t>>();
-                    if (grainPool.size() < 20)
-                    {
-                        grainPool.push_back(buffer);
-                    }
-                }
-                buffer->resize(fillBytes);
+                auto buffer = poolBuffer(fillBytes);
                 // The alarms read their samples from each line while it is in cache: as a
                 // separate pass they read most of the frame from memory again. Interlaced: the
                 // two fields are woven into the copy in the same pass.
@@ -874,6 +955,7 @@ struct Engine::Impl
                     copyV210Scan(payload, buffer->data(), rowBytes, width, height, 32, scan);
                 }
                 scanned = true;
+                saved.packed = buffer->data();
                 saved.v210 = std::move(buffer);
                 saved.rowBytes = rowBytes;
                 metrics.inc("grains_copied_total", {{"input", std::to_string(input)}});
@@ -989,10 +1071,7 @@ struct Engine::Impl
         {
             releaseVideo();
         }
-        if (instance != nullptr)
-        {
-            mxlDestroyInstance(instance);
-        }
+        destroyInstance();
     }
 
     // True while a head copies this input's audio (audio-follow).
@@ -1704,6 +1783,8 @@ struct Engine::Impl
                 // Held until compose returns, so the device frame is not recycled under it.
                 std::shared_ptr<CudaFrame const> gpu;
                 std::shared_ptr<std::vector<std::uint8_t> const> v210;
+                std::uint8_t const* packed = nullptr;
+                std::shared_ptr<ReaderHold const> ring;
                 int rowBytes = 0;
                 int width = 0;
                 int height = 0;
@@ -1750,16 +1831,25 @@ struct Engine::Impl
                 {
                     best = nullptr;
                 }
-                if (best != nullptr && best->v210 == nullptr && best->frame == nullptr && best->gpu == nullptr)
+                // A grain in the writer's ring is used only while the writer cannot have lapped it.
+                auto const hasPixels = [&](SavedGrain const& grain) {
+                    if (grain.ring != nullptr)
+                    {
+                        auto const now = mxlGetTime();
+                        std::uint64_t const age = now > grain.origin ? (now - grain.origin) / std::max<std::uint64_t>(1, grain.grainNs) : 0;
+                        return age + 4 < grain.ringGrains;
+                    }
+                    return grain.packed != nullptr || grain.frame != nullptr || grain.gpu != nullptr;
+                };
+                if (best != nullptr && !hasPixels(*best))
                 {
-                    // Read while no head showed the input (alarms only): the newest grain with
-                    // pixels, else black until the reader has copied one (a frame or two after a
-                    // layout change).
+                    // Read while no head showed the input (alarms only), or lapped in the ring:
+                    // the newest grain with pixels, else black until the reader has one (a frame
+                    // or two after a layout change).
                     SavedGrain const* withPixels = nullptr;
                     for (auto const& grain : current->grains)
                     {
-                        if (grain.origin <= target && (grain.v210 != nullptr || grain.frame != nullptr || grain.gpu != nullptr) &&
-                            (withPixels == nullptr || grain.origin > withPixels->origin))
+                        if (grain.origin <= target && hasPixels(grain) && (withPixels == nullptr || grain.origin > withPixels->origin))
                         {
                             withPixels = &grain;
                         }
@@ -1780,6 +1870,8 @@ struct Engine::Impl
                     source.frame = best->frame;
                     source.gpu = best->gpu;
                     source.v210 = best->v210;
+                    source.packed = best->packed;
+                    source.ring = best->ring;
                     source.rowBytes = best->rowBytes;
                     source.width = best->width;
                     source.height = best->height;
@@ -1943,11 +2035,11 @@ struct Engine::Impl
                         frame.layers.push_back(bars);
                     }
                     ComposeLayer layer;
-                    if (source.v210 != nullptr)
+                    if (source.packed != nullptr)
                     {
                         layer.kind = ComposeLayer::Kind::Packed;
                         layer.place = source.place;
-                        layer.src = V210View{source.v210->data(), source.rowBytes, source.width, source.height};
+                        layer.src = V210View{source.packed, source.rowBytes, source.width, source.height};
                         layer.bob = source.bob;
                     }
                     else if (source.frame != nullptr)
