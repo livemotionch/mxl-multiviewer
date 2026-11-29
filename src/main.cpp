@@ -203,7 +203,7 @@ int main(int argc, char** argv)
                 }
                 return api.handle(request);
             });
-            if (preview.webrtc)
+            if (preview.webrtc && config.previewFps > 0)
             {
                 // NVENC in the compositor's CUDA context on the CUDA backend.
                 publisher = std::make_unique<mv::PreviewPublisher>(*mosaic, preview.publishUrl, config.previewFps, engine.usesCuda());

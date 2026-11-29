@@ -5,22 +5,44 @@
 #include <cstddef>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <thread>
+
+#if defined(__linux__)
+#include <pthread.h>
+#endif
 #include <vector>
 
 namespace mv
 {
+// Names the calling thread (Linux: at most 15 characters), so per-thread CPU in /proc, top and
+// perf says which input, head or worker it is.
+inline void nameThread(std::string const& name)
+{
+#if defined(__linux__)
+    pthread_setname_np(pthread_self(), name.substr(0, 15).c_str());
+#else
+    (void)name;
+#endif
+}
+
 // A fixed set of worker threads that runs a batch of tasks and waits for all of them. The CPU
 // compositor started one thread per tile per frame (std::async) before.
 class TaskPool
 {
 public:
-    explicit TaskPool(unsigned threads)
+    explicit TaskPool(unsigned threads, std::string name = {})
     {
         threads = std::max(1u, threads);
         for (unsigned i = 0; i < threads; ++i)
         {
-            workers_.emplace_back([this] { loop(); });
+            workers_.emplace_back([this, name] {
+                if (!name.empty())
+                {
+                    nameThread(name);
+                }
+                loop();
+            });
         }
     }
 

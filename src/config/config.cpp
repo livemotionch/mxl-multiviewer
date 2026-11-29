@@ -682,7 +682,7 @@ Config loadConfig(std::map<std::string, std::string> const& env, std::map<std::s
     }
     cfg.audioFollow = requireInt("MV_AUDIO_FOLLOW", raw("MV_AUDIO_FOLLOW"), 0, cfg.maxInputs);
     cfg.overlayHz = requireInt("MV_OVERLAY_HZ", raw("MV_OVERLAY_HZ"), 1, 60);
-    cfg.previewFps = requireInt("MV_PREVIEW_FPS", raw("MV_PREVIEW_FPS"), 1, 30);
+    cfg.previewFps = requireInt("MV_PREVIEW_FPS", raw("MV_PREVIEW_FPS"), 0, 30); // 0: no preview
     cfg.previewWidth = requireInt("MV_PREVIEW_WIDTH", raw("MV_PREVIEW_WIDTH"), 160, 1920);
     cfg.previewMode = lower(raw("MV_PREVIEW_MODE"));
     requireEnum("MV_PREVIEW_MODE", cfg.previewMode, {"jpeg", "webrtc"});

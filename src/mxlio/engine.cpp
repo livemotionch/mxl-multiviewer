@@ -1619,7 +1619,7 @@ struct Engine::Impl
         // WebRTC mode: this head's picture at its mosaic size (NV12).
         std::vector<std::uint8_t> previewTile;
         // CPU backend: tile workers, their images (reused), and the overlay in YCbCr.
-        TaskPool tilePool(std::clamp(std::thread::hardware_concurrency() / 2, 1u, 16u));
+        TaskPool tilePool(std::clamp(std::thread::hardware_concurrency() / 2, 1u, 16u), "mv-tile" + std::to_string(head));
         std::vector<Frame422> tileImages;
         PreparedOverlay prepared;
         std::uint64_t preparedVersion = 0;
@@ -1999,7 +1999,7 @@ struct Engine::Impl
             }
             runtime.setOutput(view);
             runtime.touch();
-            if (++previewDiv >= std::max(1, format.rateNum / std::max(1, format.rateDen) / std::max(1, config.previewFps)))
+            if (config.previewFps > 0 && ++previewDiv >= std::max(1, format.rateNum / std::max(1, format.rateDen) / std::max(1, config.previewFps)))
             {
                 previewDiv = 0;
                 auto const previewStart = std::chrono::steady_clock::now();
@@ -2365,8 +2365,14 @@ void Engine::start()
     impl_->runtime.touch();
     for (int input = 1; input <= impl_->config.maxInputs; ++input)
     {
-        impl_->threads.emplace_back([this, input] { impl_->readerMain(input); });
-        impl_->threads.emplace_back([this, input] { impl_->audioMain(input); });
+        impl_->threads.emplace_back([this, input] {
+            nameThread("mv-in" + std::to_string(input));
+            impl_->readerMain(input);
+        });
+        impl_->threads.emplace_back([this, input] {
+            nameThread("mv-aud" + std::to_string(input));
+            impl_->audioMain(input);
+        });
     }
     if (impl_->config.nmosEnable && !impl_->config.nmosQueryAddress.empty())
     {
@@ -2375,8 +2381,14 @@ void Engine::start()
     impl_->overlays.assign(static_cast<std::size_t>(impl_->config.outputs), nullptr);
     for (int head = 1; head <= impl_->config.outputs; ++head)
     {
-        impl_->threads.emplace_back([this, head] { impl_->overlayMain(head); });
-        impl_->threads.emplace_back([this, head] { impl_->headMain(head); });
+        impl_->threads.emplace_back([this, head] {
+            nameThread("mv-ovl" + std::to_string(head));
+            impl_->overlayMain(head);
+        });
+        impl_->threads.emplace_back([this, head] {
+            nameThread("mv-head" + std::to_string(head));
+            impl_->headMain(head);
+        });
     }
     if (impl_->config.tslEnable)
     {

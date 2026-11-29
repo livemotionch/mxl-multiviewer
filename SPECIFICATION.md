@@ -444,7 +444,7 @@ Precedence: environment > `MV_CONFIG_FILE` JSON (flat object, keys are the varia
 | `MV_AUDIO_CHANNELS` | 2 | no | `0`, `2`, or `16`; 0 disables audio flows |
 | `MV_AUDIO_FOLLOW` | 1 | no | input number whose audio is copied; 0 disables |
 | `MV_OVERLAY_HZ` | 25 | no | cap |
-| `MV_PREVIEW_FPS` | 5 | no | preview rate (JPEG, or the WebRTC mosaic) |
+| `MV_PREVIEW_FPS` | 5 | no | preview rate (JPEG, or the WebRTC mosaic); 0 turns the preview off |
 | `MV_PREVIEW_WIDTH` | 480 | no | JPEG width |
 | `MV_PREVIEW_MODE` | `jpeg` | yes | `jpeg` or `webrtc` (§8.4) |
 | `PREVIEW_PUBLISH_URL` | empty | yes | RTSP base of a shared MediaMTX; empty runs the built-in one (§8.4) |
