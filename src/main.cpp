@@ -174,6 +174,8 @@ int main(int argc, char** argv)
         try
         {
             node.start();
+            // Browser-overlay feed (docs/browser-overlays.md): WebSocket /api/v1/feed.
+            engine.setFeedSink([&http](std::string const& data, bool binary) { http.broadcastTo("feed", data, binary); });
             engine.start();
             // Routes restored from routes.json; outside the engine's route lock, because
             // an IS-05 activation takes the NMOS model lock first and the route lock second.
@@ -189,6 +191,14 @@ int main(int argc, char** argv)
                     hidden.contentType = "text/plain";
                     hidden.body = "web ui disabled";
                     return hidden;
+                }
+                if (request.path == "/api/v1/feed" && request.method == "GET")
+                {
+                    mv::HttpResponse feed;
+                    feed.websocket = true;
+                    feed.channel = "feed";
+                    feed.body = engine.feedWelcome();
+                    return feed;
                 }
                 if (request.path == "/" || request.path == "/index.html")
                 {
