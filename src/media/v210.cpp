@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <vector>
 
 namespace mv
 {
@@ -39,6 +40,13 @@ public:
         : width_(std::max(1, width))
         , height_(std::max(1, height))
     {
+        // The block column of each group, once per frame instead of a division per group.
+        int const groups = (width_ + 5) / 6;
+        column_.resize(static_cast<std::size_t>(groups));
+        for (int group = 0; group < groups; ++group)
+        {
+            column_[static_cast<std::size_t>(group)] = static_cast<std::uint16_t>(std::min(kGridX - 1, group * 6 * kGridX / width_));
+        }
     }
 
     static bool wants(int row)
@@ -49,7 +57,7 @@ public:
     // `sum` is the luma of 6-pixel group `group` of line `row`.
     void add(int row, int group, std::uint32_t sum)
     {
-        int const bx = std::min(kGridX - 1, group * 6 * kGridX / width_);
+        int const bx = column_[static_cast<std::size_t>(group)];
         int const by = std::min(kGridY - 1, row * kGridY / height_);
         auto const weight = 1u + static_cast<std::uint32_t>(group & 7) + 8u * static_cast<std::uint32_t>((row / kHashRowStep) & 7);
         sums_[static_cast<std::size_t>(by * kGridX + bx)] += sum * weight;
@@ -58,12 +66,24 @@ public:
     // One packed line: every group's luma, the padding after `width` left out.
     void addPackedLine(std::uint8_t const* line, int row)
     {
-        for (int group = 0; group * 6 < width_; ++group)
+        int const by = std::min(kGridY - 1, row * kGridY / height_);
+        std::uint32_t* const sums = sums_.data() + by * kGridX;
+        auto const rowWeight = 1u + 8u * static_cast<std::uint32_t>((row / kHashRowStep) & 7);
+        int const full = width_ / 6;
+        for (int group = 0; group < full; ++group)
         {
             std::uint32_t w[4];
             std::memcpy(w, line + static_cast<std::size_t>(group) * 16u, sizeof(w));
+            std::uint32_t const sum = sample10(w[0], 10) + sample10(w[1], 0) + sample10(w[1], 20) + sample10(w[2], 10) + sample10(w[3], 0) + sample10(w[3], 20);
+            sums[column_[static_cast<std::size_t>(group)]] += sum * (rowWeight + static_cast<std::uint32_t>(group & 7));
+        }
+        if (full * 6 < width_)
+        {
+            int const group = full;
+            std::uint32_t w[4];
+            std::memcpy(w, line + static_cast<std::size_t>(group) * 16u, sizeof(w));
             std::uint16_t const luma[6] = {sample10(w[0], 10), sample10(w[1], 0), sample10(w[1], 20), sample10(w[2], 10), sample10(w[3], 0), sample10(w[3], 20)};
-            int const count = std::min(6, width_ - group * 6);
+            int const count = width_ - group * 6;
             std::uint32_t sum = 0;
             for (int i = 0; i < count; ++i)
             {
@@ -87,6 +107,7 @@ public:
 private:
     int width_;
     int height_;
+    std::vector<std::uint16_t> column_;
     std::array<std::uint32_t, kGridX * kGridY> sums_{};
 };
 } // namespace

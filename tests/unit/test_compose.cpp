@@ -502,3 +502,60 @@ TEST_CASE("NV12 preview from packed v210: the same samples as from the planar ca
         CHECK(firstDifference(want, got) == want.size());
     }
 }
+
+namespace
+{
+// The freeze hash of 1.4.6 (GridHash in src/media/v210.cpp then): a division per group.
+std::uint64_t lumaHash146(std::uint8_t const* v210, int rowBytes, int width, int height)
+{
+    std::uint32_t sums[32 * 18] = {};
+    for (int row = 0; row < height; row += 2)
+    {
+        auto const* line = v210 + static_cast<std::size_t>(row) * static_cast<std::size_t>(rowBytes);
+        for (int group = 0; group * 6 < width; ++group)
+        {
+            std::uint32_t w[4];
+            std::memcpy(w, line + static_cast<std::size_t>(group) * 16u, sizeof(w));
+            std::uint32_t const luma[6] = {(w[0] >> 10) & 0x3ffu, w[1] & 0x3ffu, (w[1] >> 20) & 0x3ffu, (w[2] >> 10) & 0x3ffu, w[3] & 0x3ffu, (w[3] >> 20) & 0x3ffu};
+            int const count = std::min(6, width - group * 6);
+            std::uint32_t sum = 0;
+            for (int i = 0; i < count; ++i)
+            {
+                sum += luma[i];
+            }
+            int const bx = std::min(31, group * 6 * 32 / width);
+            int const by = std::min(17, row * 18 / height);
+            auto const weight = 1u + static_cast<std::uint32_t>(group & 7) + 8u * static_cast<std::uint32_t>((row / 2) & 7);
+            sums[by * 32 + bx] += sum * weight;
+        }
+    }
+    std::uint64_t hash = 14695981039346656037ull;
+    for (auto const sum : sums)
+    {
+        hash ^= sum;
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+} // namespace
+
+TEST_CASE("freeze hash: the 1.4.6 value, packed, unpacked and while copying")
+{
+    Rng rng{9};
+    int const sizes[][2] = {{1920, 1080}, {200, 61}, {7, 3}, {1280, 720}, {720, 486}};
+    for (auto const* sz : sizes)
+    {
+        CAPTURE(sz[0]);
+        auto const pic = makePicture(sz[0], sz[1], rng, true);
+        auto const want = lumaHash146(pic.data.data(), pic.rowBytes, sz[0], sz[1]);
+        CHECK(lumaHash(pic.data.data(), pic.rowBytes, sz[0], sz[1]) == want);
+        Frame422 planar;
+        planar.allocate(sz[0], sz[1], false);
+        unpackV210(pic.data.data(), pic.rowBytes, planar);
+        CHECK(lumaHash(planar) == want);
+        std::vector<std::uint8_t> copy(pic.data.size());
+        V210Scan scan;
+        copyV210Scan(pic.data.data(), copy.data(), pic.rowBytes, sz[0], sz[1], 32, scan);
+        CHECK(scan.hash == want);
+    }
+}
