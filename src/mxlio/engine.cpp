@@ -1487,6 +1487,15 @@ struct Engine::Impl
         std::uint64_t version = 0;
         std::shared_ptr<OverlayFrame const> last;
         auto due = std::chrono::steady_clock::now();
+        auto const sleepUntilDue = [this](std::chrono::steady_clock::time_point& next) {
+            next += std::chrono::milliseconds(1000 / std::max(1, config.overlayHz));
+            auto const now = std::chrono::steady_clock::now();
+            if (next < now)
+            {
+                next = now;
+            }
+            std::this_thread::sleep_until(next);
+        };
         while (run.load())
         {
             auto const format = runtime.headFormat(head);
@@ -1499,6 +1508,15 @@ struct Engine::Impl
             }
             overlay.clear();
             renderOverlay(overlay, overlayTiles(shown, format));
+            if (!useCuda.load() && last != nullptr && last->prepared != nullptr && last->width == overlay.width && last->height == overlay.height &&
+                last->rgba == overlay.rgba)
+            {
+                // The same drawing as last time (labels and borders change seldom): the CPU
+                // backend keeps the converted overlay it has, without copying or converting
+                // 8 MB again (most of this thread's time at 1080p).
+                sleepUntilDue(due);
+                continue;
+            }
             auto frame = std::make_shared<OverlayFrame>();
             frame->rgba = overlay.rgba;
             frame->width = overlay.width;
@@ -1524,13 +1542,7 @@ struct Engine::Impl
                 std::lock_guard<std::mutex> lock(overlayMu);
                 overlays[static_cast<std::size_t>(head - 1)] = std::move(frame);
             }
-            due += std::chrono::milliseconds(1000 / std::max(1, config.overlayHz));
-            auto const now = std::chrono::steady_clock::now();
-            if (due < now)
-            {
-                due = now;
-            }
-            std::this_thread::sleep_until(due);
+            sleepUntilDue(due);
         }
     }
 
