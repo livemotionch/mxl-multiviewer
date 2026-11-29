@@ -145,3 +145,145 @@ mxl-test-player 1.2.1 at `1080i25` (interlaced_tff, two outputs: bars and the fi
 - 1.4.4, CPU backend (3 CPUs): both inputs `running`, `1080i25`, height 1080, 50 grains (fields) per second, full-height pictures; about 4 late frames per 1000 (compose 15.7 ms with three cores shared with nothing else of the head).
 - 1.4.4, CUDA backend (A16): 0 late, 0 missed over 1000 frames, compose 1.8 ms, process 58 % of a core; with `MV_CUDA_ALARM_VERIFY=1` every device alarm result on the woven frames equal to the CPU's (56 of 56). `mxl-mv-cuda-alarm-check`: frame and field-woven uploads equal on every case.
 - The player's moving patterns at 1080i underran on its 2–3 lab CPUs (about 17 of 50 fields per second missing); the input then read the 33 fields per second that arrived. Bars ran at 50.
+
+## Lab run 2026-11-29: CPU backend on a GPU-less 16-vCPU EPYC Genoa (Livemotion)
+
+Host: Infomaniak VM `a16-ram32-disk80-perf1` (16 vCPU AMD EPYC Genoa with AVX2 and AVX-512, 32 GB; no NVIDIA driver, so no GPU in any container). mxl-stack's `compose/single-host` example ran next to the bench the whole time, about 6 of the 16 vCPUs busy, its load not controlled. Inputs: one `mxl-test-player:1.3.1` container with 16 outputs at 1080p50 (bars with moving burn-ins, 1 s of history), in a private MXL domain on `/dev/shm`. Routes came from `routes.json`, and `tests/integration/fake_registry.py` stood in for IS-04, so nothing of the running stack saw the bench. Multiviewer: one container per case, `MV_BACKEND=cpu`, everything else at its default (JPEG preview at 5 fps, overlay at 25 Hz, UMD labels over the picture, fit). Each case: 15 s warm-up, then 20 s measured (1000 frames per head). CPU comes from `/proc`, for the process and per thread by name, with counters from `/metrics`. This is the method of lm-mxl-mixer's `tests/measure.py`. "% of a core" is CPU time over wall time. Built with GCC 13, `-O3`, x86-64 baseline; the SIMD level is picked at run time (here `avx2`).
+
+"Before" is 1.4.6 (`3224f51`) built the same way, plus thread names (`mv-in<n>`, `mv-head<n>`, `mv-tile<n>`, `mv-ovl<n>`) and `MV_PREVIEW_FPS=0` (preview off). The stock `ghcr.io/leeo86/mxl-multiviewer:1.4.6` measured the same within noise (4x4 with 16 inputs: 280 % against 286 %, compose 13.5 against 13.9 ms). "After" is this branch. Every output is byte-identical to 1.4.6 (see Accuracy below).
+
+### Where the time went in 1.4.6
+
+`perf` at 999 Hz, one head, 4x4 with 16 inputs (289 % of a core):
+
+| Share | Where | What |
+| --- | --- | --- |
+| 41 % | 16 reader threads | 28 % in `copyV210Scan`: a copy of every grain plus the black/freeze scan, about 7.5 % of a core per input, **whether a head shows the input or not** |
+| 33 % | tile workers (8 per head) | `unpackV210Line` 18 % (whole source lines to planar), `scaleV210Into` 13 % (a tap at a time) |
+| 16 % | head thread | `blitTile` 5 %, `blendOverlay` 2.5 %, `packV210` 1.7 %, the 8 MB planar canvas filled and copied every frame |
+| 10 % | overlay thread | `renderOverlay` 2.7 %, `prepareOverlay` 3.7 % (8 MB RGBA to YCbCr in `double` at 25 Hz), `llroundf` |
+
+Per-thread CPU in the 1.4.6 matrix (full table below): the readers took 7.5 % of a core per routed input in every layout, the `1` layout with 16 inputs included. An idle 1080p head (4x4, no input) took 72 %: 36 % compose, 32 % overlay.
+
+### What changed, one change at a time
+
+Each step is a commit on the branch. "Subset" runs are the seven cases below; the base, step 6, step 7 and final columns come from one interleaved run (each case on all four builds in turn), so drift on the shared host hits them alike. Steps 1 to 5 were measured in their own runs. % of a core for one head unless noted; 1080p50 throughout.
+
+| Step | Change | `1`, 16 in | 2x2, 4 in | 3x3, 9 in | 4x4, 16 in | 2+8, 16 in | 4 × 4x4, 16 in | 4x4, 0 in |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1.4.6 | | 206 (41 late) | 149 | 218 | 289 (3 late) | 265 (4 late) | 707 (1343 late, 200 missed) | 73 |
+| 1 `523a290` | Row compositor: straight into the grain, visible spans only, SSSE3/AVX2 unpack, pack and gather filter, 1:1 tiles copied as words | 154 | 101 | 138 | 245 | 216 | 544 (2 late, 2 missed) | 47 |
+| 2 `999d156` | Even ratios: the two source lines added on the packed words, one pass; 2:1 taps without a gather | 146 | 78 | 131 | 206 | 193 | 461 | 45 |
+| 3–5 `3e966b1`, `39d84ac`, `4ad512f` | Freeze hash without a division per group; overlay not converted again when the drawing is the same; no copy for hidden inputs | 149 | 79 | 137 | 215 | 191 | 452 (1 late) | 42 |
+| 6 `ff3ec29`, `6420df7` | Grains used in place in the writer's ring; strips dropped sooner | 148 | 80 | 138 | 210 | 188 | 446 (1 late) | 48 |
+| 7 `756ae77` | Overlay not redrawn while its tiles are the same; overlay blend in SIMD | 73 | 46 | 79 | 115 | 101 | 274 | 15 |
+| 8–9 `41858e2`, `3748209` | Freeze hash group sums in SIMD; hidden inputs kept in place | **72** | **43** | **73** | **113** | **98** | **272** | **15** |
+
+Notes:
+
+- Steps 3 to 6 changed little on this host. The freeze-hash divisions are cheap on Genoa (removing them doubled the scan speed on the development machine, a QEMU vCPU without AVX2). Skipping or dropping the copy saved almost nothing: the black-alarm sum reads every 32nd pixel, so the scan touches nearly every cache line of the grain anyway, and a copy adds only a write stream.
+- Step 7 halved the readers too (16 inputs: 120 % to 58 % of a core, reproduced in the interleaved run), although it does not touch them. Its own share, the overlay thread, went from about 27 % per grid head to under 1 %. The likely cause: until then the overlay thread cleared, drew, compared and copied 8 MB per head 25 times a second, which evicted the input grains from the shared L3 before the readers scanned them. This is an inference from the measurements, not shown with cache counters.
+- Strips: a head draws on one thread until 3 frames in a row take more than 70 % of the interval; it drops a strip after 100 frames that would fit on one fewer within 60 %. On this shared host, scheduling noise switches 4x4 heads to two strips now and then (`compose_strips{head}`). That costs about 20 % more CPU than one thread, but no frame was late.
+
+### Before and after, per case
+
+Final build (step 8, `41858e2`; step 9 only changes hidden inputs and measured the same in the interleaved run). Compose is `compose_seconds` mean of the slowest head. Late and missed are summed over the heads, about 1000 frames per head expected.
+
+| Heads | Layout | Raster | Inputs | Preview | CPU, % of a core | Compose, ms | Late / missed | After, per thread group (% of a core) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 1 | 1080p | 4 | jpeg | 120 → **31** | 15.3 → 3.0 | 43 / 0 → 0 / 0 | head 14, readers 15 |
+| 1 | 1 | 1080p | 9 | jpeg | 154 → **46** | 14.9 → 2.8 | 18 / 0 → 0 / 0 | head 13, readers 31 |
+| 1 | 1 | 1080p | 16 | jpeg | 209 → **70** | 15.7 → 3.0 | 47 / 1 → 0 / 0 | head 14, readers 55 |
+| 1 | 2x2 | 1080p | 4 | jpeg | 148 → **44** | 11.3 → 5.7 | 0 / 0 → 0 / 0 | head 27, readers 15 |
+| 1 | 2x2 | 1080p | 9 | jpeg | 187 → **59** | 12.2 → 5.5 | 0 / 0 → 0 / 0 | head 26, readers 31 |
+| 1 | 2x2 | 1080p | 16 | jpeg | 242 → **83** | 12.9 → 6.0 | 0 / 0 → 0 / 0 | head 26, readers 55 |
+| 1 | 3x3 | 1080p | 4 | jpeg | 139 → **43** | 10.8 → 5.5 | 0 / 0 → 0 / 0 | head 26, readers 15 |
+| 1 | 3x3 | 1080p | 9 | jpeg | 221 → **77** | 12.9 → 9.0 | 0 / 0 → 0 / 0 | head 43, readers 33 |
+| 1 | 3x3 | 1080p | 16 | jpeg | 277 → **100** | 13.9 → 9.1 | 2 / 0 → 0 / 0 | head 43, readers 56 |
+| 1 | 4x4 | 1080p | 4 | jpeg | 127 → **41** | 10.2 → 5.2 | 0 / 0 → 0 / 0 | head 24, readers 15 |
+| 1 | 4x4 | 1080p | 9 | jpeg | 196 → **73** | 11.8 → 8.1 | 0 / 0 → 0 / 0 | head 38, readers 33 |
+| 1 | 4x4 | 1080p | 16 | jpeg | 289 → **113** | 14.1 → 7.8 | 6 / 1 → 0 / 0 | head 22, strips 34, readers 54 |
+| 1 | 4x4 | 1080p | 16 | off | 297 → **111** | 14.6 → 7.8 | 10 / 0 → 0 / 0 | head 20, strips 35, readers 54 |
+| 1 | 2+8 | 1080p | 4 | jpeg | 146 → **43** | 12.2 → 5.5 | 0 / 0 → 0 / 0 | head 26, readers 15 |
+| 1 | 2+8 | 1080p | 9 | jpeg | 210 → **69** | 12.9 → 7.6 | 1 / 0 → 0 / 0 | head 37, readers 30 |
+| 1 | 2+8 | 1080p | 16 | jpeg | 270 → **97** | 14.0 → 8.7 | 2 / 0 → 0 / 0 | head 41, readers 54 |
+| 1 | 1 | 1080p | 16 | off | 205 → **67** | 15.5 → 2.8 | 45 / 0 → 0 / 0 | head 11, readers 54 |
+| 1 | 1 | 1080p | 1 | jpeg | 96 → **20** | 15.1 → 2.9 | 17 / 0 → 0 / 0 | head 14, readers 4 |
+| 4 | 2x2, 1, 2x2, 1 | 1080p | 4 | jpeg | 424 → **91** | 16.4 → 5.6 | 294 / 16 → 0 / 0 | heads 74, readers 15 |
+| 4 | 2x2, 1, 2x2, 1 | 1080p | 4 | off | 424 → **83** | 17.0 → 5.7 | 419 / 29 → 0 / 0 | heads 67, readers 14 |
+| 4 | 4x4 each | 1080p | 16 | jpeg | 691 → **272** | 20.2 → 9.1 | 2575 / 544 → 0 / 0 | heads 86, strips 129, readers 54 |
+| 4 | 4x4 each | 1080p | 16 | off | 703 → **259** | 19.2 → 8.9 | 1831 / 207 → 0 / 0 | heads 74, strips 129, readers 53 |
+| 4 | 2+8 each | 1080p | 16 | jpeg | 646 → **209** | 17.0 → 8.9 | 896 / 128 → 0 / 0 | heads 152, readers 54 |
+| 4 | 1 each | 1080p | 16 | jpeg | 452 → **106** | 16.7 → 3.1 | 636 / 47 → 0 / 0 | heads 50, readers 54 |
+| 1 | 1 | 540p | 16 | jpeg | 156 → **66** | 6.8 → 1.8 | 0 / 0 → 0 / 0 | head 8, readers 56 |
+| 1 | 2x2 | 540p | 16 | jpeg | 160 → **74** | 5.8 → 3.7 | 0 / 0 → 0 / 0 | head 17, readers 55 |
+| 1 | 4x4 | 540p | 16 | jpeg | 186 → **83** | 6.8 → 5.9 | 0 / 0 → 0 / 0 | head 26, readers 55 |
+
+Preview: the JPEG step (`preview_seconds`) takes 4–5 ms per picture on the head thread, 5 pictures a second: 2–2.5 % of a core per head. Turning it off saves about that (4x4, 16 inputs: 113 % against 111 %; four heads: 272 % against 259 %).
+
+### Idle heads and hidden inputs (placement)
+
+| Case | 1.4.6 | After |
+| --- | --- | --- |
+| 1 head 1080p, `1`, nothing routed | 50 % | **10.5 %** |
+| 1 head 1080p, 4x4, nothing routed | 72 % | **15 %** |
+| 4 heads 1080p, 4x4, nothing routed | 260 % | **53 %** |
+| 4 heads 1080p, `1`, nothing routed | 207 % | **34 %** |
+| 1 head 960×540, `1`, nothing routed | 17 % | **6.5 %** |
+| 1080p `1` + 960×540 `1`, nothing routed | 67 % | **15 %** |
+
+- An idle head now costs about 8–13 % of a core at 1080p50 (four idle heads less one, divided by 3: 8 % with `1`, 13 % with 4x4, whose labels cover more of the frame) and about 4 % at 960×540 (1080p plus 540p, less 1080p alone). Without a preview, 2–2.5 % less. A head's compose step is 1.8–2.6 ms live for an idle 1080p frame, against 0.5 ms on its own (see below). The rest is per-frame work outside the compositor (grain open and commit, the 5.5 MB written into the output ring, the audio slot, metrics), which was not looked into.
+- A routed input that no head shows is read and its alarms are scanned on every grain, as before: 3.4 % of a core per 1080p50 input after (7.5 % in 1.4.6). It is not unpacked or composed (`1` layout: 1 input 20 %, 16 inputs 70 %). The alarms need the scan: black and freeze rise on hidden inputs too, and the API and the TSL tally report them. An input that is not routed reads nothing.
+
+### One thread, per frame (`mxl-mv-compose-bench`)
+
+The compositor alone on one thread of the test VM, 200 frames per scene, ms best / mean. The 1.4.6 column is the same algorithm (`composeReference`) on one thread; live 1.4.6 spread it over 8 tile workers per head. Every row's output equals the 1.4.6 column byte for byte (the tool checks).
+
+| Scene | 1.4.6 | After, AVX2 | After, SSE4 | After, scalar |
+| --- | --- | --- | --- | --- |
+| `1`, 1080p, 1 input | 22.1 / 22.9 | 1.06 / 1.25 | 1.10 / 1.26 | 1.18 / 1.40 |
+| 2x2, 1080p, 4 inputs | 16.6 / 17.2 | 2.95 / 3.80 | 3.79 / 4.60 | 8.22 / 8.74 |
+| 3x3, 1080p, 9 inputs | 20.8 / 21.9 | 5.64 / 6.39 | 5.71 / 6.42 | 10.8 / 11.5 |
+| 4x4, 1080p, 16 inputs | 23.6 / 25.4 | 8.06 / 9.14 | 8.31 / 9.34 | 16.0 / 16.6 |
+| 2+8, 1080p, 10 inputs | 20.5 / 22.3 | 5.77 / 6.81 | 6.41 / 7.95 | 12.0 / 13.3 |
+| 4x4, 1080p, no input | 1.77 / 2.21 | 0.47 / 0.54 | 0.76 / 0.84 | 1.29 / 1.38 |
+| `1`, 540p, 1 input | 3.72 / 4.12 | 0.32 / 0.34 | 0.61 / 0.64 | 1.76 / 1.90 |
+| 4x4, 540p, 16 inputs | 7.95 / 8.34 | 2.19 / 2.74 | 2.77 / 3.37 | 5.74 / 6.37 |
+| Reader: alarm scan of one grain (in place) | 0.95 (copy + scan 0.91) | 0.33 | | |
+| NV12 preview tile 960×540 from a 1080p head | 9.2 (planar canvas) | 7.6 (packed output) | | |
+| JPEG preview 480 wide | 3.8 (planar canvas) | 4.5 (packed output) | | |
+
+### How the CPU path works now
+
+- **Plan per frame** (`src/media/compose.cpp`): the background, letterboxes, tiles and keyed layers become layers in z order. For each band of rows where the same layers are present, every layer gets its visible spans: opaque layers above hide what is below, so hidden pixels are never computed. Tap tables (bilinear, the same float expressions and 1/1024 weights as `scaleV210Into`) are cached per placement.
+- **Draw per row**, straight into the MXL output grain: Y/Cb/Cr rows of the canvas width that stay in L1, filled span by span, then the overlay's spans, then packed (SSSE3/AVX2). No planar canvas, no tile images, no blit.
+- **Scaling, exact**: horizontal first on each source line, then vertical, which is the order of 1.4.6's `mix()`. AVX2 fetches both neighbours of 8 outputs with one 32-bit gather and weights them with `pmaddwd`. A row tap of weight 0 (odd whole-number ratios) needs one line. A row tap of 512 (every even ratio: 2x2, 4x4, the 2+8 tiles) adds the two lines field by field on the packed words (11-bit sums) and filters once: `(h(r0 + r1) + 1024) >> 11 = (h(r0)·512 + h(r1)·512 + 2¹⁹) >> 20`. Taps 2 apart (2:1) need no gather.
+- **1:1 tiles** whose words line up (the `1` layout) are copied as packed words, with the 2 unused bits cleared as `packV210` does, except in the groups the overlay touches.
+- **Overlay**: the overlay thread skips the redraw when its tiles are equal (`renderOverlay` is a function of them) and the conversion when the drawing is equal. The compose thread blends spans 16 at a time: `pmaddwd` of (overlay, canvas) by (a, 255 − a), and `x / 255` as `(x·257 + 257 + (x >> 8)) >> 16`, exact over the whole range.
+- **Readers**: a grain is used in the writer's ring (the reader and instance handles are shared, so the ring stays mapped while a head draws from it) when the ring holds at least `MV_INPUT_OFFSET_GRAINS + 8` grains and the writer is not ahead of the clock. A head takes it only while it is younger than the ring less 4 grains, and a stalled writer's last grain is copied once so it holds for `MV_HOLD_MS`. Otherwise the reader copies as before, interlaced and keyed inputs included. `MV_IN_PLACE=0` always copies. The black/freeze scan is one pass with SIMD group sums.
+- **Threads**: one thread per head while a frame takes under 70 % of the interval; strips on the head's workers only to keep up.
+- **SIMD**: SSSE3/SSE4.1 and AVX2 kernels (`src/media/v210kernels.cpp`) with scalar twins, picked at run time; `MV_SIMD=scalar|sse4|avx2` caps them. AVX-512 was not tried.
+- **Previews**: JPEG and the NV12 mosaic tile read the packed output (the same samples as the planar canvas).
+
+### Accuracy
+
+- Bit-exact. `tests/unit/test_compose.cpp` draws 240 random frames at each SIMD level: grids and free rectangles, fit and fill, letterboxes, tiles without a picture, 1:1 tiles with words lined up or not, bob, keyed layers, a background picture, overlays with spans and partial alpha, raster widths that are not a multiple of 6, two strips. It compares every byte with `composeReference` (the 1.4.6 path, kept as the fallback for geometry the row path does not plan, odd x or widths, which the layout code never produces). Every kernel is compared with its scalar twin on random input. The freeze hash is pinned to the 1.4.6 formula, and the NV12 preview from packed v210 to the planar one.
+- Live, on the test VM: 1.4.6 and the branch ran side by side on the same 16 player outputs. The same output grain index, grabbed from both (5 grains per case), was byte-identical in 4x4 with 16 inputs, 2+8 with 16, 3x3 with 9, `1` with 4 and 2x2 with 4 at 1080p50, and 4x4 and 2x2 with 16 at 960×540: 0 differing bytes in 35 grains.
+
+### What still limits the CPU backend
+
+- **Reading input grains.** With 16 inputs the readers are half of what is left: 3.4 % of a core per 1080p50 input, shown or not, almost all of it the black/freeze scan, which with its every-32nd-pixel black sum touches almost the whole grain. Cheaper alarms need a semantic change: sample the black sum on the rows the freeze hash reads, or scan hidden inputs at a lower rate. Not done, because it changes alarm numbers.
+- **Memory bandwidth in compose.** A 1080p 4x4 head with 16 different sources reads two of every four lines of each source, about 44 MB per frame (2.2 GB/s per head). Four such heads read 8.8 GB/s for compose and 4.4 GB/s for the readers; `unpackSum` (memory-bound) is the largest compose symbol. Decimation (lm-mxl-mixer reads every n-th line from 7.5:1) does not apply exactly: the bilinear scaler already reads only 2 lines per output line.
+- **Keyed (`v210a`) and unpacked inputs** still take the 1.4.6 float scaler (`scaleInto`) into a layer, as in SPECIFICATION §5.5. They are drawn exactly but not fast.
+- **Per-frame overhead outside compose**: 1.8–2.6 ms per frame for an idle 1080p head (see above).
+- 2160p heads and 25p/59.94 rates were not measured.
+
+### Is a CPU multiview viable on a GPU-less host?
+
+Yes, on this host. One instance with four 1080p50 heads (4x4 each) and 16 inputs held 1000 of 1000 frames per head with 0 late and 0 missed, in 2.7 cores of the 16-vCPU EPYC Genoa, next to the full single-host stack. 1.4.6 needed 6.9 cores for the same case and still lost a quarter of the frames. As a rough budget for placement on this host (1080p50, JPEG preview on):
+
+- per routed 1080p50 input: about 3.5 % of a core (readers), shown or not;
+- per 1080p head: about 10–13 % idle, 14 % for `1`, 26 % for 2x2, 40–43 % for 3x3 and 2+8, about 55 % for 4x4 with 16 different sources (including strips);
+- per 960×540 head: about 4 % idle, 8–26 % for `1` to 4x4.
+
+By that budget, a 16-vCPU host of this kind could run several such instances: three instances of four 4x4 heads each come to about 8 cores. Memory bandwidth (about 13 GB/s per four-head instance here) is the likely next limit. More than one instance at a time was not measured. Leave headroom: these numbers are from a shared VM whose other load was not controlled.

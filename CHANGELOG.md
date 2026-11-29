@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (Livemotion branch `cpu-compose-perf`)
+
+The CPU backend without a GPU, measured and made faster (docs/performance.md, lab run 2026-11-29: a 16-vCPU EPYC Genoa next to mxl-stack's single-host example). Four 1080p50 4x4 heads with 16 inputs: 691 % of a core with 2575 late frames in 20 s on 1.4.6, now 272 % with none. Output byte-identical to 1.4.6.
+
+- The CPU compositor draws the frame row by row straight into the output grain (`src/media/compose.cpp`). Per frame it plans layers in z order with their visible spans (nothing hidden is drawn). Per row it unpacks the source lines it needs (an even ratio adds its two lines on the packed words first), scales horizontally in L1-sized rows, blends the overlay spans and packs. SSSE3/SSE4.1 and AVX2 kernels with scalar twins are picked at run time (`MV_SIMD` caps them). 1:1 tiles are copied as words. One thread per head, row strips only to keep up (`compose_strips{head}`). The 1.4.6 path is kept as `composeReference`, the fallback for geometry the row path does not plan and the reference of the tests.
+- CPU readers use the grain in the writer's ring without a copy when the ring is long enough; a stalled writer's last grain is copied so it holds (`MV_IN_PLACE=0` always copies, `grains_copied_total{input}`). The black/freeze scan is one pass with SIMD group sums (the same numbers).
+- Overlay thread: no redraw while its tiles are the same, no conversion while its drawing is the same. The blend is SIMD and exact.
+- Previews (JPEG, NV12 mosaic tile) read the packed output (the same samples).
+- `MV_PREVIEW_FPS=0` turns the preview off. Threads are named (`mv-in<n>`, `mv-head<n>`, `mv-tile<n>`, `mv-ovl<n>`, `mv-aud<n>`).
+- Tests: `tests/unit/test_compose.cpp` (row compositor against the 1.4.6 path on random frames at every SIMD level, every kernel against its scalar twin, the freeze hash pinned to the 1.4.6 formula, the NV12 preview). Tools: `mxl-mv-compose-bench` (one thread, per scene), `mxl-mv-grab`, `tests/perf/` (the lab bench).
+- Unchanged: keyed (`v210a`) and unpacked inputs still use the float scaler into a layer; CUDA backend unchanged.
+
 ## 1.4.6
 
 Output counters on `/metrics` from the start (platform: dashboards showed "no data" for late and missed frames on 1.4.5).
