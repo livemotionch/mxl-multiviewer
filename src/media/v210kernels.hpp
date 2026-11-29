@@ -42,6 +42,8 @@ struct Kernels
     void (*blend255)(std::uint16_t* dst, std::uint16_t const* src, std::uint8_t const* alpha, int n) = nullptr;
     // unpack() of the sum of two packed lines, sample by sample (at most 2046).
     void (*unpackSum)(std::uint8_t const* line0, std::uint8_t const* line1, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr) = nullptr;
+    // The luma sum of each of `groups` whole groups of a packed line (the freeze hash, §6.3).
+    void (*lumaSums)(std::uint8_t const* line, int groups, std::uint32_t* out) = nullptr;
 };
 
 // The best level this CPU has, capped by MV_SIMD (scalar, ssse3, avx2) when it is set.

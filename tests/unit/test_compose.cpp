@@ -205,6 +205,12 @@ TEST_CASE("v210 row kernels: every SIMD level gives the scalar samples")
                 CHECK(sums);
             }
             {
+                std::vector<std::uint32_t> s0(static_cast<std::size_t>(groups) + 4), s1(s0.size());
+                ref.lumaSums(line.data(), groups, s0.data());
+                k.lumaSums(line.data(), groups, s1.data());
+                CHECK(std::equal(s0.begin(), s0.begin() + groups, s1.begin()));
+            }
+            {
                 // Overlay blend: every alpha and sample extreme, then random.
                 int const m = rng.range(0, 300);
                 std::vector<std::uint16_t> d0(static_cast<std::size_t>(m)), sv(static_cast<std::size_t>(m));

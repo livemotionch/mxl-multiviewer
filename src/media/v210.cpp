@@ -1,4 +1,5 @@
 #include "media/frame.hpp"
+#include "media/v210kernels.hpp"
 
 #include <algorithm>
 #include <array>
@@ -70,12 +71,11 @@ public:
         std::uint32_t* const sums = sums_.data() + by * kGridX;
         auto const rowWeight = 1u + 8u * static_cast<std::uint32_t>((row / kHashRowStep) & 7);
         int const full = width_ / 6;
+        groupSums_.resize(static_cast<std::size_t>(full) + 4);
+        v210k::active().lumaSums(line, full, groupSums_.data());
         for (int group = 0; group < full; ++group)
         {
-            std::uint32_t w[4];
-            std::memcpy(w, line + static_cast<std::size_t>(group) * 16u, sizeof(w));
-            std::uint32_t const sum = sample10(w[0], 10) + sample10(w[1], 0) + sample10(w[1], 20) + sample10(w[2], 10) + sample10(w[3], 0) + sample10(w[3], 20);
-            sums[column_[static_cast<std::size_t>(group)]] += sum * (rowWeight + static_cast<std::uint32_t>(group & 7));
+            sums[column_[static_cast<std::size_t>(group)]] += groupSums_[static_cast<std::size_t>(group)] * (rowWeight + static_cast<std::uint32_t>(group & 7));
         }
         if (full * 6 < width_)
         {
@@ -108,6 +108,7 @@ private:
     int width_;
     int height_;
     std::vector<std::uint16_t> column_;
+    std::vector<std::uint32_t> groupSums_;
     std::array<std::uint32_t, kGridX * kGridY> sums_{};
 };
 } // namespace

@@ -102,6 +102,16 @@ void blend255Scalar(std::uint16_t* dst, std::uint16_t const* src, std::uint8_t c
     }
 }
 
+void lumaSumsScalar(std::uint8_t const* line, int groups, std::uint32_t* out)
+{
+    for (int g = 0; g < groups; ++g)
+    {
+        std::uint32_t w[4];
+        std::memcpy(w, line + static_cast<std::size_t>(g) * 16u, sizeof(w));
+        out[g] = field(w[0], 10) + field(w[1], 0) + field(w[1], 20) + field(w[2], 10) + field(w[3], 0) + field(w[3], 20);
+    }
+}
+
 void unpackSumScalar(std::uint8_t const* line0, std::uint8_t const* line1, int g0, int g1, std::uint16_t* y, std::uint16_t* cb, std::uint16_t* cr)
 {
     for (int g = g0; g < g1; ++g)
@@ -355,6 +365,21 @@ __attribute__((target("ssse3,sse4.1"))) void blend255Sse(std::uint16_t* dst, std
     blend255Scalar(dst + i, src + i, alpha + i, n - i);
 }
 
+// Luma of a group: field 1 of words 0 and 2, fields 0 and 2 of words 1 and 3.
+__attribute__((target("ssse3,sse4.1"))) void lumaSumsSse(std::uint8_t const* line, int groups, std::uint32_t* out)
+{
+    __m128i const mask = _mm_set1_epi32(0x3ff);
+    for (int g = 0; g < groups; ++g)
+    {
+        __m128i const w = _mm_loadu_si128(reinterpret_cast<__m128i const*>(line + static_cast<std::size_t>(g) * 16u));
+        __m128i A, B, C;
+        MV_FIELDS(w, mask, A, B, C);
+        __m128i const l = _mm_blend_epi16(B, _mm_add_epi32(A, C), 0xcc);
+        __m128i const h = _mm_hadd_epi32(l, l);
+        out[g] = static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm_hadd_epi32(h, h)));
+    }
+}
+
 // ---------------------------------------------------------------- AVX2
 
 __attribute__((target("avx2"))) __m256i both(__m128i m)
@@ -465,6 +490,32 @@ __attribute__((target("avx2"))) void blend255Avx2(std::uint16_t* dst, std::uint1
     blend255Sse(dst + i, src + i, alpha + i, n - i);
 }
 
+__attribute__((target("avx2"))) __m256i lumaLanes(std::uint8_t const* p)
+{
+    __m256i const mask = _mm256_set1_epi32(0x3ff);
+    __m256i const w = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(p));
+    __m256i const A = _mm256_and_si256(w, mask);
+    __m256i const B = _mm256_and_si256(_mm256_srli_epi32(w, 10), mask);
+    __m256i const C = _mm256_and_si256(_mm256_srli_epi32(w, 20), mask);
+    return _mm256_blend_epi32(B, _mm256_add_epi32(A, C), 0xaa);
+}
+
+__attribute__((target("avx2"))) void lumaSumsAvx2(std::uint8_t const* line, int groups, std::uint32_t* out)
+{
+    // Four groups per step: two hadds leave g0 g2 g0 g2 | g1 g3 g1 g3.
+    __m256i const order = _mm256_setr_epi32(0, 4, 1, 5, 0, 0, 0, 0);
+    int g = 0;
+    for (; g + 4 <= groups; g += 4)
+    {
+        __m256i const a = lumaLanes(line + static_cast<std::size_t>(g) * 16u);
+        __m256i const b = lumaLanes(line + static_cast<std::size_t>(g) * 16u + 32u);
+        __m256i const h = _mm256_hadd_epi32(a, b);
+        __m256i const s = _mm256_permutevar8x32_epi32(_mm256_hadd_epi32(h, h), order);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + g), _mm256_castsi256_si128(s));
+    }
+    lumaSumsSse(line + static_cast<std::size_t>(g) * 16u, groups - g, out + g);
+}
+
 __attribute__((target("avx2"))) __m256i hfilter8(std::uint16_t const* line, std::int32_t const* idx, std::int32_t const* wpair)
 {
     // One 32-bit gather fetches both neighbours of each output (line[i], line[i + 1]).
@@ -538,7 +589,7 @@ __attribute__((target("avx2"))) void vcombineAvx2(std::int32_t const* h0, std::i
 
 Kernels makeScalar()
 {
-    return Kernels{Level::Scalar, unpackScalar, packScalar, hfilterScalar, hfilterRoundScalar, vcombineScalar, hfilterRoundPairsScalar, blend255Scalar, unpackSumScalar};
+    return Kernels{Level::Scalar, unpackScalar, packScalar, hfilterScalar, hfilterRoundScalar, vcombineScalar, hfilterRoundPairsScalar, blend255Scalar, unpackSumScalar, lumaSumsScalar};
 }
 } // namespace
 
@@ -582,8 +633,8 @@ Kernels const& kernels(Level level)
 {
     static Kernels const scalar = makeScalar();
 #if defined(MV_X86)
-    static Kernels const sse{Level::Ssse3, unpackSse, packSse, hfilterSse, hfilterRoundSse, vcombineSse, hfilterRoundPairsSse, blend255Sse, unpackSumSse};
-    static Kernels const avx2{Level::Avx2, unpackAvx2, packAvx2, hfilterAvx2, hfilterRoundAvx2, vcombineAvx2, hfilterRoundPairsAvx2, blend255Avx2, unpackSumAvx2};
+    static Kernels const sse{Level::Ssse3, unpackSse, packSse, hfilterSse, hfilterRoundSse, vcombineSse, hfilterRoundPairsSse, blend255Sse, unpackSumSse, lumaSumsSse};
+    static Kernels const avx2{Level::Avx2, unpackAvx2, packAvx2, hfilterAvx2, hfilterRoundAvx2, vcombineAvx2, hfilterRoundPairsAvx2, blend255Avx2, unpackSumAvx2, lumaSumsAvx2};
     switch (level)
     {
     case Level::Avx2:
