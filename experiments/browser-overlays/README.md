@@ -1,6 +1,6 @@
 # Experiment: browser-drawn multiview overlays
 
-Branch `exp/browser-overlays` (from `main` at `56a6bbb`, 1.4.6). Experiment grade: not for
+Branch `exp/browser-overlays` (from `main` at `56a6bbb`, 1.4.6), and `exp/browser-overlays-cpu` (the same on top of `cpu-compose-perf` 79296e1). Experiment grade: not for
 release, not upstream. Results and the recommendation are in
 [docs/browser-overlays.md](../../docs/browser-overlays.md).
 

@@ -48,6 +48,13 @@ def install_layouts():
             clock["timecode_rate"] = "50"
         http("PUT", "/api/v1/layouts/" + urllib.request.quote(layout["name"], safe=""), layout)
         print("installed", layout["name"])
+        if name == "4x4":
+            # The same without meters: an overlay that only changes with tally and labels.
+            layout["name"] = "exp-4x4-nometers"
+            for tile in layout["tiles"]:
+                tile["audio_bars"] = False
+            http("PUT", "/api/v1/layouts/exp-4x4-nometers", layout)
+            print("installed", layout["name"])
 
 
 def tsl_packet(displays):

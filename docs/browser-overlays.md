@@ -1,6 +1,8 @@
 # Browser-drawn overlays for browser multiviews
 
-Experiment, 2026-11-29, branch `exp/browser-overlays` (from `main` 56a6bbb, 1.4.6).
+Experiment, 2026-11-29. Branch `exp/browser-overlays` (from `main` 56a6bbb, 1.4.6) and
+`exp/browser-overlays-cpu` (the same experiment on top of the CPU-backend work
+`cpu-compose-perf` 79296e1, §2a).
 How to run it: [experiments/browser-overlays/README.md](../experiments/browser-overlays/README.md).
 Raw numbers: `experiments/browser-overlays/results/`.
 
@@ -15,6 +17,10 @@ by grain index**; we did that with the RTP timestamp, and it removed every wrong
 could measure. Without alignment the overlay runs 1–3 frames ahead of the picture (tally,
 layout switch) and the meters 3–4 frames ahead. Recommendation in §7.
 
+With the CPU-backend work (§2a) compose is 3–4× cheaper, but live meters keep the overlay
+thread as busy as before: at 1080p the overlay is now **about 60 % of a head's cost**, and
+mosaic-only cuts the process from 1.6–2.1 to 1.1–1.4 cores (−29 to −35 %).
+
 ## 1. Setup
 
 | | |
@@ -28,10 +34,10 @@ layout switch) and the meters 3–4 frames ahead. Recommendation in §7.
 | WebRTC | GStreamer `webrtcbin` per viewer, RTP passed through unchanged; signalling is an experiment-only server offer (not WHEP) |
 | Browser | Chrome 158 headless with `--disable-gpu` on the VM; Chrome 152 headless, no GPU, on another 16-vCPU VM over the Internet ("remote") |
 
-Absolute CPU numbers are for upstream `main`. The parallel CPU-backend work in
-`cpu-compose-perf` (not used here) makes compose much cheaper and redraws the overlay
-only when it changes; meters change every frame, so the overlay thread stays busy there too.
-What matters below are the differences between the modes.
+§2–§6 were measured on upstream `main`. §2a repeats the server CPU on top of the
+CPU-backend work (`cpu-compose-perf`), on a second VM of the same flavour, with `main`
+measured again next to it. Encoder, browser and sync results do not depend on the backend
+(the branch's output is byte-identical to 1.4.6); the burned-in sync was checked again.
 
 ## 2. Server CPU per head
 
@@ -66,6 +72,76 @@ modes and left out; they also carry most of the run-to-run noise in the process 
 - On the CUDA backend the blend is ~0.16 ms on the GPU (upstream performance.md), but the
   **overlay drawing is still CPU** (Blend2D on the overlay thread) plus its upload: the
   39–60 % at 1080p is saved there too. Not measured on a GPU here.
+
+## 2a. Server CPU with the CPU-backend work (`cpu-compose-perf`)
+
+Second VM (`tmp-mv-browser-overlay-20261129-cpu`, same flavour), the same inputs, layouts
+and settings. Two builds: **base** = `main` + this experiment (`exp/browser-overlays`),
+**cpu** = `cpu-compose-perf` 79296e1 + this experiment (`exp/browser-overlays-cpu`).
+Interleaved: each case ran on base burned, base mosaic, cpu burned, cpu mosaic in turn, so
+host drift hits them alike. "Compose" now includes the tile workers (`mv-tile*`), named
+separately on the cpu build.
+
+### 1920×1080p50 head
+
+| Layout | base burned (compose + overlay) | base mosaic | cpu burned (compose + overlay) | cpu mosaic | Saved on cpu | Overlay share of the cpu head |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2x2 | 171 + 38 = 209 % | 154 % | 32 + 37 = **68 %** | **25 %** | 43 % | 63 % |
+| 3x3 + clock | 183 + 48 = 231 % | 167 % | 42 + 46 = **87 %** | **33 %** | 54 % | 62 % |
+| 4x4 | 226 + 60 = 286 % | 209 % | 66 + 57 = **123 %** | **52 %** | 71 % | 58 % |
+| 2+8 | 192 + 46 = 238 % | 178 % | 46 + 46 = **92 %** | **37 %** | 55 % | 60 % |
+
+| Process total (readers, audio, feed, all) | 2x2 | 3x3 | 4x4 | 2+8 |
+| --- | --- | --- | --- | --- |
+| base burned → mosaic | 389 → 349 % | 400 → 353 % | 455 → 401 % | 404 → 364 % |
+| cpu burned → mosaic | **155 → 111 %** | **175 → 121 %** | **215 → 139 %** | **177 → 123 %** |
+
+Late frames per 1000: base burned 10–43 (plus 3 missed in 2+8), base mosaic 0, cpu 0 in
+every case. Compose time on cpu: 2x2 6.2 → 5.0 ms, 3x3 8.2 → 6.5, 2+8 9.0 → 7.3; 4x4
+7.1 → 10.3 ms, because the burned-in head had switched to two strips (it crossed the 70 %
+threshold) and the mosaic-only head stayed on one thread: less CPU, longer wall time, no
+late frame.
+
+### 960×540p50 head
+
+| Layout | base burned | base mosaic | cpu burned | cpu mosaic | Saved on cpu |
+| --- | --- | --- | --- | --- | --- |
+| 2x2 | 63 + 9 = 72 % | 60 % | 19 + 10 = **29 %** | **16 %** | 12 % |
+| 3x3 + clock | 70 + 11 = 81 % | 63 % | 23 + 11 = **35 %** | **21 %** | 14 % |
+| 4x4 | 87 + 14 = 101 % | 86 % | 31 + 10 = **41 %** | **27 %** | 15 % |
+| 2+8 | 76 + 11 = 87 % | 74 % | 26 + 11 = **37 %** | **21 %** | 16 % |
+
+### Why the overlay is still expensive: the meters
+
+`cpu-compose-perf` skips the overlay redraw while its tiles are unchanged; its own lab run
+(test-player inputs without moving meters) measured the overlay thread under 1 % per head.
+With 8 live meters per tile something changes on every 25 Hz tick:
+
+| 1080p, 4x4, burned-in | Overlay thread | Compose |
+| --- | --- | --- |
+| base, 8 meters per tile | 58 % | 221 % |
+| base, no meters (`exp-4x4-nometers`) | 32 % | 210 % |
+| cpu, 8 meters per tile | **58 %** | 64 % |
+| cpu, no meters | **14 %** | 61 % |
+
+So the skip helps the overlay only when meters are off or silent; with meters the overlay
+thread costs as much as the whole compose. Mosaic-only removes it whatever the content.
+
+Readers: 150–180 % of a core on base, 66–74 % on cpu (grains read in place); the same in
+both modes.
+
+### Burned-in sync on the cpu build
+
+Same method as §5 (raw capture of 1000 grains while tally and layouts change):
+
+| | base (§5) | cpu |
+| --- | --- | --- |
+| Stale overlay after a layout switch | 0–1 frame (2 of 4 switches) | 0–2 frames (2 of 4 switches had 2) |
+| Tally after the grain it applies to | 1–4 frames, median 3 | 1–4 frames, median 3 (one 15-frame outlier at the start of the run) |
+| Meter rise after the flash | +1 frame | 0 frames (9 of 10), 2 once |
+
+The browser-aligned overlay (§5) stays at 0 wrong frames whatever the backend: it depends on
+the feed's stamps, not on when the overlay thread runs.
 
 ### Metadata feed (server)
 
@@ -227,7 +303,8 @@ keeps one burned-in head; the browser then shows its picture without drawing (on
 for a second, mosaic-only rendering is not worth it).
 
 Why: per 1080p head with 16 tiles × 8 meters it saves 0.5–0.75 of a CPU core on the server
-(overlay thread + blend; ~0.1–0.2 at 540p), 3–4 ms of compose per frame on the CPU backend,
+on `main` and 0.4–0.7 with the CPU-backend work, where that is ~60 % of the head and 29–35 %
+of the whole process (overlay thread + blend; 0.1–0.2 at 540p), 1–4 ms of compose per frame,
 20 % of the encoder and ~1.2 Mbit/s at equal quality; text and meters are sharp at any size
 and per-viewer choices (show RMS, hide scale, highlight a tile) need no server work. The cost
 moves to the viewer: +7–32 % of a core in Chrome without a GPU.
@@ -268,5 +345,8 @@ encoded transforms, or SEI), and several widgets on one page.
 - Browser sync: per painted frame the page logged the grain index (from `rtpTimestamp`),
   what it drew and what the picture showed (192×108 sample of the video).
 - Encoder: libx264 (ffmpeg) with the preview's settings on the same 250 raw frames per mode.
-- Temporary VM: `tmp-mv-browser-overlay-20261129`, 16:35–17:54 UTC, deleted with its security
-  group.
+- Temporary VMs: `tmp-mv-browser-overlay-20261129` 16:35–17:54 UTC and
+  `tmp-mv-browser-overlay-20261129-cpu` 18:48–19:19 UTC, both deleted with their security
+  groups.
+- §2a: `bench_ab.sh` (interleaved A/B), `bench_meters.sh`, `sync_burned.sh`; raw numbers in
+  `results/vm-cpu/`.
