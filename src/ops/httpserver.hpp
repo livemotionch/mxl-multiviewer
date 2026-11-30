@@ -46,6 +46,8 @@ public:
     void broadcast(std::string const& text);
     // To the WebSockets of one channel only; binary sends an opcode 2 frame.
     void broadcastTo(std::string const& channel, std::string const& data, bool binary = false);
+    // WebSocket clients of one channel.
+    [[nodiscard]] int channelClients(std::string const& channel) const;
     // Bytes sent on a channel since start (frames included).
     [[nodiscard]] std::uint64_t channelBytes(std::string const& channel) const;
 

@@ -1,5 +1,9 @@
 # Experiment: browser-drawn multiview overlays
 
+> Implemented in 1.5.0-lm (branch `livemotion`, SPECIFICATION §6.5): the feed is now per head at
+> `/api/v1/outputs/{h}/feed` and the mode is `MV_OVERLAY` / `PUT /api/v1/outputs/{h}`; the scripts
+> here use the experiment's `/api/v1/feed` and `MV_MOSAIC_ONLY` and run against the experiment branches.
+
 Branch `exp/browser-overlays` (from `main` at `56a6bbb`, 1.4.6), and `exp/browser-overlays-cpu` (the same on top of `cpu-compose-perf` 79296e1). Experiment grade: not for
 release, not upstream. Results and the recommendation are in
 [docs/browser-overlays.md](../../docs/browser-overlays.md).

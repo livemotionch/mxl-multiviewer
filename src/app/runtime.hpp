@@ -87,6 +87,11 @@ struct OutputView
     double composeMs = 0;
     int audioFollow = 1;
     int audioChannels = 2;
+    // §6.5: "burned" draws the overlay into the head's picture; "none" composes the tiles only
+    // and a browser draws the overlay from the head's feed.
+    std::string overlay = "burned";
+    // Feed clients of this head (/api/v1/outputs/{h}/feed).
+    int feedClients = 0;
 };
 
 class RuntimeModel
@@ -117,10 +122,16 @@ public:
     void setHeadLayout(int index, std::string layout);
     void setHeadFormat(int index, VideoFormat format);
     void setHeadAudio(int index, int follow, int channels);
+    void setHeadOverlay(int index, std::string overlay);
+    void setFeedClients(int index, int clients);
+    // Only the colours of the TSL state (§7, PUT /api/v1/tally): the label text stays.
+    void setTallyColours(int input, int lh, int rh, int text);
     [[nodiscard]] std::string headLayout(int index) const;
     [[nodiscard]] VideoFormat headFormat(int index) const;
     [[nodiscard]] int headAudioFollow(int index) const;
     [[nodiscard]] int headAudioChannels(int index) const;
+    [[nodiscard]] bool headOverlayBurned(int index) const;
+    [[nodiscard]] int feedClients(int index) const;
 
 private:
     mutable std::mutex mutex_;

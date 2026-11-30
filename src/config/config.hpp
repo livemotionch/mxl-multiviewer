@@ -37,6 +37,8 @@ struct HeadConfig
     bool layoutSet = false;
     int audioFollow = 1;
     int audioChannels = 2;
+    // §6.5: "burned" or "none" (MV_OVERLAY, MV_OUT<h>_OVERLAY; PUT /api/v1/outputs/{h} at runtime).
+    std::string overlay = "burned";
 };
 
 struct Config
@@ -59,6 +61,9 @@ struct Config
     int audioChannels = 2;
     int audioFollow = 1;
     int overlayHz = 25;
+    // §6.5: the default overlay mode of every head, and the feed's meter rate (Hz, at most the head's).
+    std::string overlay = "burned";
+    int feedMeterHz = 50;
     int previewFps = 5;
     int previewWidth = 480;
     // §8.4: "jpeg" (/preview.jpg per head) or "webrtc" (one H.264 mosaic of the heads). Never both.

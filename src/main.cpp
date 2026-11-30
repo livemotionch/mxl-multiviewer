@@ -7,6 +7,7 @@
 #include "ops/api.hpp"
 #include "ops/httpserver.hpp"
 #include "media/cuda_compose.hpp"
+#include "media/feed.hpp"
 #include "media/preview.hpp"
 #include "media/publisher.hpp"
 #include "ops/child.hpp"
@@ -174,8 +175,8 @@ int main(int argc, char** argv)
         try
         {
             node.start();
-            // Browser-overlay feed (docs/browser-overlays.md): WebSocket /api/v1/feed.
-            engine.setFeedSink([&http](std::string const& data, bool binary) { http.broadcastTo("feed", data, binary); });
+            // Head feeds (§6.5): WebSocket /api/v1/outputs/{h}/feed, one channel per head.
+            engine.setFeedSink([&http](int head, std::string const& data, bool binary) { http.broadcastTo("feed" + std::to_string(head), data, binary); });
             engine.start();
             // Routes restored from routes.json; outside the engine's route lock, because
             // an IS-05 activation takes the NMOS model lock first and the route lock second.
@@ -192,12 +193,28 @@ int main(int argc, char** argv)
                     hidden.body = "web ui disabled";
                     return hidden;
                 }
-                if (request.path == "/api/v1/feed" && request.method == "GET")
+                if (auto const head = mv::feedHead(request.path, config.outputs); head != 0 && request.method == "GET")
                 {
                     mv::HttpResponse feed;
+                    if (head < 0)
+                    {
+                        feed.status = 404;
+                        feed.contentType = "application/json";
+                        feed.body = "{\"error\":\"head not found\"}";
+                        return feed;
+                    }
+                    auto const upgrade = request.headers.find("upgrade");
+                    if (upgrade == request.headers.end() || upgrade->second.find("ebsocket") == std::string::npos)
+                    {
+                        feed.status = 426;
+                        feed.contentType = "application/json";
+                        feed.body = "{\"error\":\"the feed is a WebSocket\"}";
+                        feed.headers.emplace_back("Upgrade", "websocket");
+                        return feed;
+                    }
                     feed.websocket = true;
-                    feed.channel = "feed";
-                    feed.body = engine.feedWelcome();
+                    feed.channel = "feed" + std::to_string(head);
+                    feed.body = engine.feedWelcome(head);
                     return feed;
                 }
                 if (request.path == "/" || request.path == "/index.html")
@@ -260,6 +277,12 @@ int main(int argc, char** argv)
             {
                 engine.sampleGpuMemory();
                 nextGpuMemory = now + kGpuMemorySample;
+            }
+            for (int head = 1; head <= config.outputs; ++head)
+            {
+                int const clients = http.channelClients("feed" + std::to_string(head));
+                runtime.setFeedClients(head, clients);
+                metrics.set("feed_clients", {{"head", std::to_string(head)}}, clients);
             }
             if (now >= nextEvents)
             {

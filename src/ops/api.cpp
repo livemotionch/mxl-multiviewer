@@ -1,5 +1,7 @@
 #include "ops/api.hpp"
 
+#include "media/feed.hpp"
+
 #include "media/overlay.hpp"
 #include "util/logging.hpp"
 #include "media/timebase.hpp"
@@ -371,7 +373,8 @@ HttpResponse Api::handle(HttpRequest const& request)
             out << "{\"index\":" << output.index << ",\"format\":" << quote(output.format) << ",\"layout\":" << quote(output.layout)
                 << ",\"backend\":" << quote(output.backend) << ",\"video_flow_id\":" << quote(output.videoFlowId) << ",\"audio_flow_id\":" << quote(output.audioFlowId)
                 << ",\"domain_id\":" << quote(output.domainId) << ",\"frames\":" << output.frames << ",\"late\":" << output.late << ",\"missed\":" << output.missed
-                << ",\"compose_ms\":" << output.composeMs << ",\"audio_follow\":" << output.audioFollow << ",\"audio_channels\":" << output.audioChannels;
+                << ",\"compose_ms\":" << output.composeMs << ",\"audio_follow\":" << output.audioFollow << ",\"audio_channels\":" << output.audioChannels
+                << ",\"overlay\":" << quote(output.overlay) << ",\"feed_clients\":" << output.feedClients;
             // §6.1: the start layout chosen in the UI, and a layout the environment pins instead.
             auto const start = layouts_.startLayoutOf(output.index);
             auto const pinned = store_.pinnedLayout(output.index);
@@ -459,11 +462,57 @@ HttpResponse Api::handle(HttpRequest const& request)
             return jsonResponse(400, "{\"error\":\"invalid json\"}");
         }
         auto const& obj = root.get<picojson::object>();
-        // Layout and audio_follow are checked before either changes.
-        auto const layout = json::fieldString(root, "layout");
-        if (layout && !layouts_.has(*layout))
+        // Everything is checked before anything changes.
+        auto layout = json::fieldString(root, "layout");
+        // layout_doc (§6.5): the whole layout in the same call, stored in the book under
+        // `layout` (else its own name) and shown on the head at once.
+        std::optional<Layout> doc;
+        if (auto const it = obj.find("layout_doc"); it != obj.end())
+        {
+            if (!it->second.is<picojson::object>())
+            {
+                return jsonResponse(400, "{\"error\":\"layout_doc must be a layout document\"}");
+            }
+            Layout parsed;
+            if (auto const problem = parseLayout(it->second.serialize(), parsed, config_.maxInputs))
+            {
+                return jsonResponse(400, "{\"error\":" + quote("layout_doc: " + *problem) + "}");
+            }
+            if (layout)
+            {
+                parsed.name = *layout;
+            }
+            if (parsed.name.empty())
+            {
+                return jsonResponse(400, "{\"error\":\"layout_doc needs a name (or set layout)\"}");
+            }
+            layout = parsed.name;
+            doc = std::move(parsed);
+        }
+        if (layout && !doc && !layouts_.has(*layout))
         {
             return jsonResponse(404, "{\"error\":\"layout not found\"}");
+        }
+        std::optional<std::string> overlay;
+        if (auto const it = obj.find("overlay"); it != obj.end())
+        {
+            if (!it->second.is<std::string>() || (it->second.get<std::string>() != "burned" && it->second.get<std::string>() != "none"))
+            {
+                return jsonResponse(400, "{\"error\":\"overlay must be burned or none\"}");
+            }
+            overlay = it->second.get<std::string>();
+        }
+        std::optional<VideoFormat> format;
+        if (auto const formatText = json::fieldString(root, "format"))
+        {
+            try
+            {
+                format = parseVideoFormat(*formatText);
+            }
+            catch (ConfigError const& ex)
+            {
+                return jsonResponse(400, "{\"error\":" + quote(ex.what()) + "}");
+            }
         }
         // start_layout: a layout of the book, or null to clear it.
         std::optional<std::optional<std::string>> start;
@@ -497,6 +546,17 @@ HttpResponse Api::handle(HttpRequest const& request)
             }
             follow = static_cast<int>(value.get<double>());
         }
+        if (doc)
+        {
+            if (auto const problem = layouts_.upsert(*doc))
+            {
+                return jsonResponse(400, "{\"error\":" + quote(*problem) + "}");
+            }
+        }
+        if (overlay)
+        {
+            runtime_.setHeadOverlay(index, *overlay);
+        }
         if (layout)
         {
             runtime_.setHeadLayout(index, *layout);
@@ -510,26 +570,32 @@ HttpResponse Api::handle(HttpRequest const& request)
         {
             layouts_.setStartLayout(index, *start);
         }
-        if (auto const formatText = json::fieldString(root, "format"))
+        if (format)
         {
-            try
+            runtime_.setHeadFormat(index, *format);
+            if (onFlow_)
             {
-                auto const format = parseVideoFormat(*formatText);
-                runtime_.setHeadFormat(index, format);
-                if (onFlow_)
-                {
-                    OutputFlowNote note;
-                    note.head = index;
-                    note.format = format;
-                    onFlow_(note);
-                }
-            }
-            catch (ConfigError const& ex)
-            {
-                return jsonResponse(400, "{\"error\":" + quote(ex.what()) + "}");
+                OutputFlowNote note;
+                note.head = index;
+                note.format = *format;
+                onFlow_(note);
             }
         }
         return jsonResponse(200, "{\"ok\":true}");
+    }
+    if (path == "/api/v1/tally" && request.method == "PUT")
+    {
+        // §7: tally colours by input, from a controller that does not speak TSL (the label text stays).
+        std::vector<TallyColours> colours;
+        if (auto const problem = parseTallyBody(request.body, config_.maxInputs, colours))
+        {
+            return jsonResponse(400, "{\"error\":" + quote(*problem) + "}");
+        }
+        for (auto const& entry : colours)
+        {
+            runtime_.setTallyColours(entry.input, entry.lh, entry.rh, entry.text);
+        }
+        return jsonResponse(200, "{\"ok\":true,\"inputs\":" + std::to_string(colours.size()) + "}");
     }
     if (path == "/api/v1/images" && request.method == "GET" && images_ != nullptr)
     {

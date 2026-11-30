@@ -24,6 +24,7 @@ RuntimeModel::RuntimeModel(Config const& config)
         outputs_[static_cast<std::size_t>(i)].layout = config.heads[static_cast<std::size_t>(i)].layout;
         outputs_[static_cast<std::size_t>(i)].audioFollow = config.heads[static_cast<std::size_t>(i)].audioFollow;
         outputs_[static_cast<std::size_t>(i)].audioChannels = config.heads[static_cast<std::size_t>(i)].audioChannels;
+        outputs_[static_cast<std::size_t>(i)].overlay = config.heads[static_cast<std::size_t>(i)].overlay;
         outputs_[static_cast<std::size_t>(i)].backend = config.backend == "cuda" ? "cuda" : "cpu";
         formats_[static_cast<std::size_t>(i)] = config.heads[static_cast<std::size_t>(i)].format;
     }
@@ -84,6 +85,23 @@ void RuntimeModel::setTally(int input, TallyUpdate const& update)
     }
 }
 
+void RuntimeModel::setTallyColours(int input, int lh, int rh, int text)
+{
+    std::lock_guard lock{mutex_};
+    if (input >= 1 && input <= static_cast<int>(inputs_.size()))
+    {
+        auto& slot = inputs_[static_cast<std::size_t>(input - 1)];
+        TallyUpdate update;
+        update.lh = lh;
+        update.rh = rh;
+        update.text = text;
+        slot.tally = effectiveTally(update);
+        slot.tslLh = lh;
+        slot.tslRh = rh;
+        slot.tslTextTally = text;
+    }
+}
+
 void RuntimeModel::addLate(int input)
 {
     std::lock_guard lock{mutex_};
@@ -105,6 +123,8 @@ void RuntimeModel::setOutput(OutputView view)
         view.layout = slot.layout;
         view.audioFollow = slot.audioFollow;
         view.audioChannels = slot.audioChannels;
+        view.overlay = slot.overlay;
+        view.feedClients = slot.feedClients;
         slot = std::move(view);
     }
 }
@@ -220,6 +240,39 @@ void RuntimeModel::setHeadAudio(int index, int follow, int channels)
         outputs_[static_cast<std::size_t>(index - 1)].audioFollow = follow;
         outputs_[static_cast<std::size_t>(index - 1)].audioChannels = channels;
     }
+}
+
+void RuntimeModel::setHeadOverlay(int index, std::string overlay)
+{
+    std::lock_guard lock{mutex_};
+    if (index >= 1 && index <= static_cast<int>(outputs_.size()))
+    {
+        outputs_[static_cast<std::size_t>(index - 1)].overlay = std::move(overlay);
+    }
+}
+
+void RuntimeModel::setFeedClients(int index, int clients)
+{
+    std::lock_guard lock{mutex_};
+    if (index >= 1 && index <= static_cast<int>(outputs_.size()))
+    {
+        outputs_[static_cast<std::size_t>(index - 1)].feedClients = clients;
+    }
+}
+
+bool RuntimeModel::headOverlayBurned(int index) const
+{
+    std::lock_guard lock{mutex_};
+    if (index >= 1 && index <= static_cast<int>(outputs_.size()))
+    {
+        return outputs_[static_cast<std::size_t>(index - 1)].overlay != "none";
+    }
+    return true;
+}
+
+int RuntimeModel::feedClients(int index) const
+{
+    return output(index).feedClients;
 }
 
 std::string RuntimeModel::headLayout(int index) const

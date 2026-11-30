@@ -70,6 +70,8 @@ The MediaMTX ports are only open with `MV_PREVIEW_MODE=webrtc` and no `PREVIEW_P
 | GET | `/api/v1/info` |
 | GET | `/api/v1/inputs` |
 | GET | `/api/v1/outputs` |
+| GET | `/api/v1/outputs/{h}/feed` (WebSocket, head feed for browser-drawn overlays, SPECIFICATION §6.5) |
+| PUT | `/api/v1/tally` (tally by input, §7) |
 | GET | `/api/v1/layouts` |
 | GET | `/api/v1/presets` |
 | PUT | `/api/v1/layouts/{name}` |
@@ -123,6 +125,8 @@ Precedence is environment, then `MV_CONFIG_FILE` (one flat JSON object of string
 | `MV_AUDIO_CHANNELS` | `2` | no |
 | `MV_AUDIO_FOLLOW` | `1` | no |
 | `MV_OVERLAY_HZ` | `25` | no |
+| `MV_OVERLAY` | `burned` (`none`: mosaic-only, a browser draws the overlay from the head feed; per head `MV_OUT<h>_OVERLAY`, at runtime `PUT /api/v1/outputs/{h}` `overlay`) | no |
+| `MV_FEED_METER_HZ` | `50` | no |
 | `MV_PREVIEW_FPS` | `5` | no |
 | `MV_PREVIEW_WIDTH` | `480` | no |
 | `MV_PREVIEW_MODE` | `jpeg` (`webrtc`) | yes |

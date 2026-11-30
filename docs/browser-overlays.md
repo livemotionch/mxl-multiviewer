@@ -6,6 +6,10 @@ Experiment, 2026-11-29. Branch `exp/browser-overlays` (from `main` 56a6bbb, 1.4.
 How to run it: [experiments/browser-overlays/README.md](../experiments/browser-overlays/README.md).
 Raw numbers: `experiments/browser-overlays/results/`.
 
+**Implemented** in 1.5.0-lm (branch `livemotion`): the head option, the per-head feed and the
+tally and layout calls of §7 are SPECIFICATION §6.5; `MV_MOSAIC_ONLY` and `/api/v1/feed` below
+are the experiment's and are gone.
+
 **Question.** A multiview watched in a browser can have its overlays (borders, UMDs,
 tally, meters, alarms, clocks) burned into the picture by the multiviewer, or the head can
 render only the video tiles ("mosaic-only") and the browser draws the rest from a metadata

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.0-lm (Livemotion branch `livemotion`)
+
+Browser-drawn overlays (docs/browser-overlays.md §7, SPECIFICATION §6.5), on top of the CPU-backend work below. A multiview watched only in browsers no longer needs its overlay burned in: per 1080p head with 16 tiles × 8 meters that saves 0.4–0.7 of a core on the CPU backend and about 1.2 Mbit/s at equal quality, and text stays sharp at any window size.
+
+- Overlay mode per head, `burned` (default) or `none` (mosaic-only: the tiles only, no overlay drawn or blended): `MV_OVERLAY`, `MV_OUT<h>_OVERLAY`, and at runtime `PUT /api/v1/outputs/{h}` `{"overlay": …}`. The overlay thread idles while its head is `none`. `GET /api/v1/outputs` shows `overlay` and `feed_clients`.
+- Head feed `GET /api/v1/outputs/{h}/feed` (WebSocket): the layout (versioned, with its first grain and the tiles in head pixels), labels, tally, slates, alarms, format captions and clock settings, and the meters (binary, `MV_FEED_METER_HZ`, default 50), each stamped with the output grain index, so a browser draws exactly what the head would have burned in, on the right picture. It replaces the experiment's `/api/v1/feed` (all heads) and `MV_MOSAIC_ONLY`. Unwatched heads cost nothing but a once-a-second state refresh. A client that stops reading for 500 ms is cut off instead of stalling the feed.
+- `PUT /api/v1/outputs/{h}` takes `layout_doc`: a whole layout stored and shown in one call (the function audit's "layout in one call").
+- `PUT /api/v1/tally`: tally colours by input, for controllers without TSL (the stack's tally).
+- Metrics `feed_clients{head}`, `feed_messages_total{head,kind}`, `feed_bytes_total{head,kind}`.
+- Tests: `tests/unit/test_feed.cpp` (meters round trip, layout and state messages, feed paths, the mode from the environment and the API, `layout_doc`, tally).
+- Image: `registry.apps2.livemotion.ch/livemotion/mxl-multiviewer:1.5.0-lm`, built from this branch with `docker/Dockerfile`.
+
 ## Unreleased (Livemotion branch `cpu-compose-perf`)
 
 The CPU backend without a GPU, measured and made faster (docs/performance.md, lab run 2026-11-29: a 16-vCPU EPYC Genoa next to mxl-stack's single-host example). Four 1080p50 4x4 heads with 16 inputs: 691 % of a core with 2575 late frames in 20 s on 1.4.6, now 272 % with none. Output byte-identical to 1.4.6.

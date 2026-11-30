@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -96,6 +97,8 @@ std::string statusText(int status)
         return "Conflict";
     case 413:
         return "Payload Too Large";
+    case 426:
+        return "Upgrade Required";
     case 503:
         return "Service Unavailable";
     default:
@@ -279,6 +282,9 @@ struct HttpServer::Impl
                     }
                     else
                     {
+                        timeval timeout{};
+                        timeout.tv_usec = 500000;
+                        ::setsockopt(job.fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
                         if (!response.body.empty())
                         {
                             auto const frame = wsFrame(response.body, false);
@@ -416,10 +422,22 @@ void HttpServer::broadcastTo(std::string const& channel, std::string const& data
     {
         if (conn.websocket && conn.channel == channel)
         {
-            sendAll(conn.fd, frame.data(), frame.size());
+            // A client that does not read for the send timeout is cut off (the poll loop then
+            // drops it); one slow client never stalls the sender for longer.
+            if (!sendAll(conn.fd, frame.data(), frame.size()))
+            {
+                ::shutdown(conn.fd, SHUT_RDWR);
+                continue;
+            }
             impl_->sentBytes[channel] += frame.size();
         }
     }
+}
+
+int HttpServer::channelClients(std::string const& channel) const
+{
+    std::lock_guard lock{impl_->connMu};
+    return static_cast<int>(std::count_if(impl_->conns.begin(), impl_->conns.end(), [&](auto const& conn) { return conn.websocket && conn.channel == channel; }));
 }
 
 std::uint64_t HttpServer::channelBytes(std::string const& channel) const

@@ -362,6 +362,8 @@ std::vector<SettingDef> const& settingSchema()
         {"MV_AUDIO_CHANNELS", "2", false},
         {"MV_AUDIO_FOLLOW", "1", false},
         {"MV_OVERLAY_HZ", "25", false},
+        {"MV_OVERLAY", "burned", false},
+        {"MV_FEED_METER_HZ", "50", false},
         {"MV_PREVIEW_FPS", "5", false},
         {"MV_PREVIEW_WIDTH", "480", false},
         {"MV_PREVIEW_MODE", "jpeg", true},
@@ -410,18 +412,22 @@ std::vector<SettingDef> const& settingSchema()
         {"MV_OUT1_LAYOUT", "", false},
         {"MV_OUT1_AUDIO_FOLLOW", "", false},
         {"MV_OUT1_AUDIO_CHANNELS", "", false},
+        {"MV_OUT1_OVERLAY", "", false},
         {"MV_OUT2_FORMAT", "", false},
         {"MV_OUT2_LAYOUT", "", false},
         {"MV_OUT2_AUDIO_FOLLOW", "", false},
         {"MV_OUT2_AUDIO_CHANNELS", "", false},
+        {"MV_OUT2_OVERLAY", "", false},
         {"MV_OUT3_FORMAT", "", false},
         {"MV_OUT3_LAYOUT", "", false},
         {"MV_OUT3_AUDIO_FOLLOW", "", false},
         {"MV_OUT3_AUDIO_CHANNELS", "", false},
+        {"MV_OUT3_OVERLAY", "", false},
         {"MV_OUT4_FORMAT", "", false},
         {"MV_OUT4_LAYOUT", "", false},
         {"MV_OUT4_AUDIO_FOLLOW", "", false},
         {"MV_OUT4_AUDIO_CHANNELS", "", false},
+        {"MV_OUT4_OVERLAY", "", false},
     };
     return schema;
 }
@@ -682,6 +688,12 @@ Config loadConfig(std::map<std::string, std::string> const& env, std::map<std::s
     }
     cfg.audioFollow = requireInt("MV_AUDIO_FOLLOW", raw("MV_AUDIO_FOLLOW"), 0, cfg.maxInputs);
     cfg.overlayHz = requireInt("MV_OVERLAY_HZ", raw("MV_OVERLAY_HZ"), 1, 60);
+    cfg.overlay = raw("MV_OVERLAY");
+    if (cfg.overlay != "burned" && cfg.overlay != "none")
+    {
+        throw ConfigError("MV_OVERLAY must be burned or none");
+    }
+    cfg.feedMeterHz = requireInt("MV_FEED_METER_HZ", raw("MV_FEED_METER_HZ"), 1, 100);
     cfg.previewFps = requireInt("MV_PREVIEW_FPS", raw("MV_PREVIEW_FPS"), 0, 30); // 0: no preview
     cfg.previewWidth = requireInt("MV_PREVIEW_WIDTH", raw("MV_PREVIEW_WIDTH"), 160, 1920);
     cfg.previewMode = lower(raw("MV_PREVIEW_MODE"));
@@ -796,6 +808,7 @@ Config loadConfig(std::map<std::string, std::string> const& env, std::map<std::s
         head.layout = cfg.activeLayout;
         head.audioFollow = cfg.audioFollow;
         head.audioChannels = cfg.audioChannels;
+        head.overlay = cfg.overlay;
         auto const format = raw((prefix + "FORMAT").c_str());
         if (!format.empty())
         {
@@ -824,6 +837,15 @@ Config loadConfig(std::map<std::string, std::string> const& env, std::map<std::s
             {
                 throw ConfigError(prefix + "AUDIO_CHANNELS must be 0, 2, or 16");
             }
+        }
+        auto const overlay = raw((prefix + "OVERLAY").c_str());
+        if (!overlay.empty())
+        {
+            if (overlay != "burned" && overlay != "none")
+            {
+                throw ConfigError(prefix + "OVERLAY must be burned or none");
+            }
+            head.overlay = overlay;
         }
         cfg.heads[static_cast<std::size_t>(h)] = head;
     }

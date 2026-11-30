@@ -326,6 +326,31 @@ An alarm shows a label and a coloured border (red for no-signal, black, freeze; 
 
 After the hold time the tile is limited-range black with the text `NO SIGNAL` and the input label (`MV In <n>`). `waiting` uses `WAITING`. A video leg that is not routed shows `NOT ROUTED` at once.
 
+### 6.5 Browser-drawn overlay and head feed (Livemotion fork, 1.5.0-lm)
+
+A head draws its overlay (§6.2–§6.4: borders, UMDs, tally, meters, alarms, slates, clocks, labels, image tiles) in one of two modes:
+
+- `burned` (default): as before, into the head's picture, for SDI/HDMI monitors, recorders and anything else that takes the flow.
+- `none`: the head composes the video tiles only ("mosaic-only"): no overlay is drawn or blended, the overlay thread idles. A browser draws the overlay itself from the head's feed, aligned to the picture by grain index. A slate tile is black; an image tile is empty (the feed has no pictures).
+
+The mode is set per head by `MV_OVERLAY` / `MV_OUT<h>_OVERLAY` and at runtime by `PUT /api/v1/outputs/{h}` `{"overlay": "burned" | "none"}`; it takes effect at the next frame (`burned` once the overlay thread has drawn). `GET /api/v1/outputs` shows `overlay` and `feed_clients` per head.
+
+**Feed.** `GET /api/v1/outputs/{h}/feed` is a WebSocket (426 without the upgrade, 404 for a head that does not exist). Every message carries the output grain index `i` it applies to and that grain's TAI time `tai` (ns):
+
+| Message | When | Content |
+| --- | --- | --- |
+| `welcome` (text) | on connect | `msgs`: `hello`, then the head's newest `layout` and `state` |
+| `hello` | in the welcome | `head`, `proto` (1), `version`, `rate` `[num, den]` |
+| `layout` | the first grain composed with another layout, format or overlay mode | `v` (version, from 1 per head and process), `i`, `tai`, `name`, `width`, `height`, `rate`, `offset_grains` (`MV_INPUT_OFFSET_GRAINS`), `overlay` (`burned`: the picture has the overlay, draw nothing), `tai_minus_utc_ns`, `timezone` and `utc_offset_s` (clocks, §6.2), `tiles` (per tile of the document: `rect` and `pic` (the picture's part, §6.2) `[x, y, w, h]` in head pixels, `font` and `band` (UMD font and bar height in head pixels)), and `layout` (the layout document, every display option) |
+| `state` | a change, plus a refresh every second | `v`, `i`, `tai`, `changed`, `inputs`: per input the layout shows: `n`, `text` (the UMD text as §6.2 picks it), `tally`, `lh`, `rh`, `tt` (§7), `slate` (`NOT ROUTED`, `NO SIGNAL`, `WAITING`, `UNSUPPORTED` or empty, §6.4), `fmt` (format caption), `audio`, `ch`, `alarms` (most severe first, §6.3) |
+| meters (binary) | every output frame, at most `MV_FEED_METER_HZ` (default 50) per second | little endian: `'M'`, head u8, layout version u16, index u64, tai u64, audio TAI u64 (the newest metered sample), count u8, then per input: input u8, first channel u8, channels u8, and per channel PPM, hold and RMS as i16 in 1/100 dBFS (−300: silence) |
+
+A picture of grain `i` shows inputs read at `i − offset_grains`; its meters are those whose audio time is at most that picture's input time. A browser takes, for the picture it paints, the layout whose `i` is at or before the picture's grain (keeping the old geometry until the new layout's first picture), the state stamped at or before it and those meters. The stack's preview service sets each picture's RTP timestamp to its grain index × 90000/rate, so the browser knows the grain of every painted picture (`requestVideoFrameCallback`).
+
+Heads nobody watches only keep the welcome's layout and state current (state once a second); messages go out while the head has clients. A client that does not read for 500 ms is disconnected. About 44 KB/s for 16 tiles with 8 meter channels each.
+
+**Layout in one call.** `PUT /api/v1/outputs/{h}` accepts `layout_doc` (a layout document, §6.1): it is stored in the book under `layout` (else its own `name`) and shown on the head in the same call, with the head's other fields. Everything is checked before anything changes.
+
 ---
 
 ## 7. TSL
@@ -335,6 +360,7 @@ After the hold time the tile is limited-range black with the text `NO SIGNAL` an
 - Each input keeps the LH, RH, and text tally and the text of its last display message. The drawing (§6.2): left lamp LH, right lamp RH, border the text tally if it is not off, otherwise RH if not off, otherwise LH; the text tally colours the UMD background of tiles with `tally_text`. One display index applies to every tile on every head that shows that input.
 - Display index maps to inputs through `TSL_MAP` (`0:1,1:2` means display 0 → input 1). Empty map means display `i` → input `i+1`. `TSL_SCREEN` default −1 accepts every screen; otherwise only that screen index is applied.
 - `TSL_V31=true` also parses 18-byte TSL 3.1 datagrams on the UDP port: address in byte 0 bits 0–6, byte 1 bit 0 red, bit 1 green, bit 2 amber (both red and green without amber is shown as amber), bytes 2–17 ASCII text. That one tally sets LH, RH, and text tally alike. The same index map applies.
+- `PUT /api/v1/tally` (Livemotion fork) sets the tally by input from a controller that does not speak TSL: `{"inputs": [{"input": n, "lh": 0-3, "rh": 0-3, "text": 0-3}]}` (missing colours are 0); the label text stays. All entries are checked before any applies (400 otherwise). The stack sends Program as RH red and Preview as LH green.
 - On the platform the tally calculator sends TSL 5.0 over UDP to the multiviewer's Service (8910/udp): `SCREEN` 0, every change plus a refresh each second, UTF-16 labels, `INDEX` n−1 for input n (empty `TSL_MAP`).
 
 ---
@@ -363,7 +389,9 @@ Vue 3, embedded, no CDN. Unauthenticated, same posture as the siblings: protecte
 | DELETE | `/api/v1/layouts/{name}` | delete a layout that is not active and not on an output head |
 | POST | `/api/v1/layouts/{name}/activate` | arm the layout for the next frame of every head; it becomes the book's active layout and the saved layout of every head |
 | GET | `/api/v1/presets` | today's built-in presets, as a book |
-| PUT | `/api/v1/outputs/{h}` | `{"layout": "name", "audio_follow": n, "format": "1920x1080p50", "start_layout": "name"}` (`start_layout` may be null); an unknown layout is 404, `audio_follow` outside 0–`MV_MAX_INPUTS` is 400, a `start_layout` that is not a name or null is 400; the layout is saved for the next start, `start_layout` is the head's start layout (§6.1) |
+| PUT | `/api/v1/outputs/{h}` | `{"layout": "name", "audio_follow": n, "format": "1920x1080p50", "start_layout": "name", "overlay": "burned", "layout_doc": {…}}` (`start_layout` may be null); an unknown layout is 404, `audio_follow` outside 0–`MV_MAX_INPUTS` is 400, a `start_layout` that is not a name or null is 400, `overlay` other than `burned`/`none` is 400, an invalid `layout_doc` is 400; the layout is saved for the next start, `start_layout` is the head's start layout (§6.1); `overlay` and `layout_doc`: §6.5 |
+| GET | `/api/v1/outputs/{h}/feed` | WebSocket: the head's feed (§6.5) |
+| PUT | `/api/v1/tally` | tally by input (§7) |
 | GET | `/api/v1/alarms` | active alarms: input, name, `severity` (`red`, `amber`), `since` (Unix ms) |
 | GET | `/api/v1/images` | stored pictures (`name`, `type`, `bytes`) and the limits (`max_bytes`, `max_side`, `max_pixels`) |
 | GET | `/api/v1/images/{name}` | one stored picture, with its Content-Type |
@@ -445,6 +473,8 @@ Precedence: environment > `MV_CONFIG_FILE` JSON (flat object, keys are the varia
 | `MV_AUDIO_CHANNELS` | 2 | no | `0`, `2`, or `16`; 0 disables audio flows |
 | `MV_AUDIO_FOLLOW` | 1 | no | input number whose audio is copied; 0 disables |
 | `MV_OVERLAY_HZ` | 25 | no | cap |
+| `MV_OVERLAY` | `burned` | no | overlay mode of every head: `burned` or `none` (§6.5) |
+| `MV_FEED_METER_HZ` | 50 | no | meter messages per second of a head feed, 1–100 (§6.5) |
 | `MV_PREVIEW_FPS` | 5 | no | preview rate (JPEG, or the WebRTC mosaic); 0 turns the preview off |
 | `MV_PREVIEW_WIDTH` | 480 | no | JPEG width |
 | `MV_PREVIEW_MODE` | `jpeg` | yes | `jpeg` or `webrtc` (§8.4) |
@@ -498,6 +528,7 @@ Per head `h` from 2 to 4 (head 1 uses the unscoped keys):
 | `MV_OUT<h>_LAYOUT` | layout of head `h` when none was saved for it (§6.1); otherwise the book's active layout. Set in the environment, it is the start layout of head `h` |
 | `MV_OUT<h>_AUDIO_FOLLOW` | defaults to `MV_AUDIO_FOLLOW` |
 | `MV_OUT<h>_AUDIO_CHANNELS` | defaults to `MV_AUDIO_CHANNELS` |
+| `MV_OUT<h>_OVERLAY` | defaults to `MV_OVERLAY` (§6.5) |
 
 `MV_OUT1_*` is accepted as an alias of the unscoped keys.
 
@@ -528,6 +559,8 @@ Prefix `mxl_multiviewer_`.
 | `grains_read_total` | counter | `input` |
 | `grains_copied_total` | counter (CPU backend): grains the reader copied (not in place) | `input` |
 | `compose_strips` | gauge (CPU backend): row strips the head draws in parallel | `head` |
+| `feed_clients` | gauge: WebSocket clients of the head's feed (§6.5) | `head` |
+| `feed_messages_total`, `feed_bytes_total` | counter: feed messages and bytes sent | `head`, `kind` (`layout`, `state`, `state_refresh`, `meters`) |
 | `input_unsupported_total` | counter: an input became `unsupported` (§5.3) | `input`, `reason` |
 | `alarms` | gauge 0/1 | `input`, `name` |
 | `alarms_total` | counter | `input`, `name` |

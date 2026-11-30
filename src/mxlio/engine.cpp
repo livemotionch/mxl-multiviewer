@@ -6,6 +6,7 @@
 #include "domain/scan.hpp"
 #include "layout/geometry.hpp"
 #include "media/cuda_compose.hpp"
+#include "media/feed.hpp"
 #include "media/flowtext.hpp"
 #include "media/interlace.hpp"
 #include "media/compose.hpp"
@@ -326,29 +327,23 @@ struct Engine::Impl
     // MV_PREVIEW_MODE=webrtc: the mosaic the heads draw into (§8.4); null in JPEG mode.
     PreviewMosaic* mosaic = nullptr;
 
-    // ---- Browser-overlay experiment (docs/browser-overlays.md) ----
-    // MV_MOSAIC_ONLY=1 (every head) or a list of heads ("2,3"), MV_OUT<h>_MOSAIC_ONLY=1|0: the
-    // head composes the tiles only, with no overlay and no overlay thread. The browser draws
-    // borders, UMDs, tally, meters and clocks from the metadata feed.
-    std::vector<bool> mosaicOnly;
-    // MV_FEED=0 turns the feed off (baseline); MV_FEED_METER_HZ (default 50) caps the meter
-    // messages; MV_FEED_METERS=bin|json.
-    bool feedEnable = true;
-    int feedMeterHz = 50;
-    bool feedMetersBinary = true;
+    // ---- Head feed (§6.5) ----
+    // Each committed output grain is handed to one feed thread with its index, layout and whether
+    // the overlay was blended in; serialising never runs on a compose thread.
     struct FeedTick
     {
         int head = 1;
         std::uint64_t index = 0;
-        std::uint64_t ptpNs = 0;
+        std::uint64_t taiNs = 0;
         std::shared_ptr<Layout const> layout;
         std::string layoutName;
         VideoFormat format;
+        bool burned = true;
     };
     std::mutex feedMu;
     std::condition_variable feedCv;
     std::deque<FeedTick> feedQueue;
-    std::function<void(std::string const&, bool)> feedSink;
+    std::function<void(int, std::string const&, bool)> feedSink;
     // The newest layout and state message per head, sent to a client when it connects.
     mutable std::mutex feedWelcomeMu;
     std::map<int, std::string> feedLayoutMsg;
@@ -384,141 +379,72 @@ struct Engine::Impl
             ring = std::make_shared<AudioRing>();
         }
         senderLabels.resize(static_cast<std::size_t>(config.maxInputs));
-        auto envOf = [](std::string const& key) -> std::string {
-            char const* value = std::getenv(key.c_str());
-            return value == nullptr ? std::string{} : std::string(value);
-        };
-        mosaicOnly.assign(static_cast<std::size_t>(std::max(1, config.outputs)), false);
-        auto const all = envOf("MV_MOSAIC_ONLY");
-        for (int head = 1; head <= config.outputs; ++head)
-        {
-            bool on = all == "1" || all == "true";
-            if (!on && !all.empty())
-            {
-                std::stringstream list(all);
-                std::string item;
-                while (std::getline(list, item, ','))
-                {
-                    on = on || item == std::to_string(head);
-                }
-            }
-            auto const own = envOf("MV_OUT" + std::to_string(head) + "_MOSAIC_ONLY");
-            if (!own.empty())
-            {
-                on = own == "1" || own == "true";
-            }
-            mosaicOnly[static_cast<std::size_t>(head - 1)] = on;
-        }
-        feedEnable = envOf("MV_FEED") != "0";
-        if (!envOf("MV_FEED_METER_HZ").empty())
-        {
-            feedMeterHz = std::clamp(std::atoi(envOf("MV_FEED_METER_HZ").c_str()), 1, 100);
-        }
-        feedMetersBinary = envOf("MV_FEED_METERS") != "json";
     }
 
-    bool headMosaicOnly(int head) const
+    // Labels, tally, slates and alarms of the inputs a layout shows (§6.5 state).
+    std::vector<FeedInput> feedInputs(Layout const* layout, VideoFormat const& format)
     {
-        return head >= 1 && head <= static_cast<int>(mosaicOnly.size()) && mosaicOnly[static_cast<std::size_t>(head - 1)];
-    }
-
-    static std::string jsonString(std::string const& text)
-    {
-        return picojson::value(text).serialize();
-    }
-
-    static std::string rectJson(PixelRect const& r)
-    {
-        return "[" + std::to_string(r.x) + "," + std::to_string(r.y) + "," + std::to_string(r.w) + "," + std::to_string(r.h) + "]";
-    }
-
-    // The layout message: the book's layout document (normalised, every display option) plus
-    // the tile rectangles in head pixels, stamped with the first output grain composed with it.
-    std::string feedLayoutJson(FeedTick const& tick, std::uint64_t version)
-    {
-        std::string out = "{\"t\":\"layout\",\"h\":" + std::to_string(tick.head) + ",\"v\":" + std::to_string(version) + ",\"i\":" + std::to_string(tick.index) +
-                          ",\"ptp\":" + std::to_string(tick.ptpNs) + ",\"name\":" + jsonString(tick.layoutName) + ",\"w\":" + std::to_string(tick.format.width) +
-                          ",\"hgt\":" + std::to_string(tick.format.height) + ",\"rate\":[" + std::to_string(tick.format.rateNum) + "," + std::to_string(tick.format.rateDen) +
-                          "],\"offset_grains\":" + std::to_string(config.inputOffsetGrains) + ",\"mosaic_only\":" + (headMosaicOnly(tick.head) ? "true" : "false") + ",\"tai_minus_utc_ns\":" +
-                          std::to_string(static_cast<std::int64_t>(mxlGetTime()) - static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count())) +
-                          ",\"px\":[";
-        bool first = true;
-        if (tick.layout != nullptr)
-        {
-            for (auto const& tile : tick.layout->tiles)
-            {
-                auto const px = rectToPixels(tile.rect, tick.format.width, tick.format.height);
-                out += std::string(first ? "" : ",") + "{\"id\":" + jsonString(tile.id) + ",\"rect\":" + rectJson(px) + ",\"pic\":" +
-                       rectJson(pictureRect(px, tile, tick.format.height)) + ",\"font\":" + std::to_string(umdFontPx(tile.umdFont, tick.format.height)) + "}";
-                first = false;
-            }
-        }
-        out += "],\"layout\":" + (tick.layout != nullptr ? layoutToJson(*tick.layout) : std::string("null")) + "}";
-        return out;
-    }
-
-    // Labels, tally, slates and alarms of the inputs a layout shows.
-    std::string feedInputsJson(Layout const* layout, VideoFormat const& format)
-    {
+        std::vector<FeedInput> out;
         if (layout == nullptr)
         {
-            return "[]";
+            return out;
         }
         auto const inputs = runtime.inputs();
         auto const now = mxlGetTime();
         std::uint64_t const frameNs = 1000000000ull * static_cast<std::uint64_t>(std::max(1, format.rateDen)) / static_cast<std::uint64_t>(std::max(1, format.rateNum));
         std::uint64_t const staleNs = static_cast<std::uint64_t>(config.holdMs) * 1000000ull + frameNs * static_cast<std::uint64_t>(config.inputOffsetGrains);
-        std::vector<int> seen;
-        std::string out = "[";
         for (auto const& tile : layout->tiles)
         {
             if (tile.content != TileContent::Input || tile.input < 1 || tile.input > config.maxInputs ||
-                std::find(seen.begin(), seen.end(), tile.input) != seen.end())
+                std::any_of(out.begin(), out.end(), [&](FeedInput const& seen) { return seen.input == tile.input; }))
             {
                 continue;
             }
-            seen.push_back(tile.input);
             auto const& view = inputs[static_cast<std::size_t>(tile.input - 1)];
             auto const current = snap(tile.input);
             auto const sound = audioSnap(tile.input);
+            FeedInput in;
+            in.input = tile.input;
             std::string const inputName = "MV In " + std::to_string(tile.input);
-            std::string text;
             if (tile.umdSource == UmdSource::Manual)
             {
-                text = tile.umdText;
+                in.text = tile.umdText;
             }
             else if (tile.umdSource == UmdSource::Tsl)
             {
-                text = !view.tslText.empty() ? view.tslText : !tile.umdText.empty() ? tile.umdText : inputName;
+                in.text = !view.tslText.empty() ? view.tslText : !tile.umdText.empty() ? tile.umdText : inputName;
             }
             else
             {
                 auto const registered = senderLabel(tile.input);
-                text = !registered.empty() ? registered : !tile.umdText.empty() ? tile.umdText : !current->label.empty() ? current->label : inputName;
+                in.text = !registered.empty() ? registered : !tile.umdText.empty() ? tile.umdText : !current->label.empty() ? current->label : inputName;
             }
-            std::string slate;
-            std::string fmt;
             auto const route = videoRoute(tile.input);
             bool const routed = route.enable && !route.flowId.empty() && !route.domainId.empty();
             bool const picture = !current->grains.empty() && now <= current->grains.back().origin + staleNs;
             if (!routed)
             {
-                slate = "NOT ROUTED";
+                in.slate = "NOT ROUTED";
             }
             else if (!picture)
             {
-                slate = current->videoState == "waiting" ? "WAITING" : current->videoState == "unsupported" ? "UNSUPPORTED" : "NO SIGNAL";
+                in.slate = current->videoState == "waiting" ? "WAITING" : current->videoState == "unsupported" ? "UNSUPPORTED" : "NO SIGNAL";
             }
-            if (slate.empty() && !current->grains.empty())
+            if (in.slate.empty() && !current->grains.empty())
             {
                 auto const& grain = current->grains.back();
-                fmt = formatLabel(grain.width, grain.height, grain.rateNum, grain.rateDen, grain.interlaced);
+                in.format = formatLabel(grain.width, grain.height, grain.rateNum, grain.rateDen, grain.interlaced);
             }
-            std::string alarms;
+            in.tally = view.tally;
+            in.lh = view.tslLh;
+            in.rh = view.tslRh;
+            in.textTally = view.tslTextTally;
+            in.audio = sound->state;
+            in.channels = sound->channels;
             auto add = [&](bool on, char const* name) {
                 if (on)
                 {
-                    alarms += std::string(alarms.empty() ? "" : ",") + "\"" + name + "\"";
+                    in.alarms.emplace_back(name);
                 }
             };
             add(current->alarmNoSignal, "no_signal");
@@ -527,20 +453,19 @@ struct Engine::Impl
             add(sound->alarmClip, "clip");
             add(sound->alarmSilence, "silence");
             add(current->alarmFormat, "format");
-            out += std::string(out.size() > 1 ? "," : "") + "{\"n\":" + std::to_string(tile.input) + ",\"text\":" + jsonString(text) +
-                   ",\"tally\":" + std::to_string(view.tally) + ",\"lh\":" + std::to_string(view.tslLh) + ",\"rh\":" + std::to_string(view.tslRh) +
-                   ",\"tt\":" + std::to_string(view.tslTextTally) + ",\"slate\":" + jsonString(slate) + ",\"fmt\":" + jsonString(fmt) +
-                   ",\"audio\":" + jsonString(sound->state) + ",\"ch\":" + std::to_string(sound->channels) + ",\"alarms\":[" + alarms + "]}";
+            out.push_back(std::move(in));
         }
-        return out + "]";
+        return out;
     }
 
-    // Meters of the inputs a layout shows, the channels its tiles meter (at most 16).
-    // Binary (little endian): 'M', head u8, layout version u16, index u64, ptp u64, audio time
-    // u64 (TAI ns of the newest metered sample), count u8, then per input: input u8, first u8,
-    // channels u8, then per channel ppm, hold, rms as i16 in 1/100 dBFS.
-    std::string feedMeters(FeedTick const& tick, std::uint64_t version)
+    // Meters of the inputs a layout shows: the channels its tiles meter (§6.5 meters).
+    FeedMeters feedMeters(FeedTick const& tick, std::uint64_t version)
     {
+        FeedMeters meters;
+        meters.head = tick.head;
+        meters.version = version;
+        meters.index = tick.index;
+        meters.taiNs = tick.taiNs;
         struct Want
         {
             int input;
@@ -556,87 +481,39 @@ struct Engine::Impl
                 {
                     continue;
                 }
-                bool merged = false;
-                for (auto& want : wants)
+                auto const same = std::find_if(wants.begin(), wants.end(), [&](Want const& want) { return want.input == tile.input; });
+                if (same != wants.end())
                 {
-                    if (want.input == tile.input)
-                    {
-                        int const end = std::max(want.first + want.count, tile.audioBarFirst + tile.audioBarChannels);
-                        want.first = std::min(want.first, tile.audioBarFirst);
-                        want.count = end - want.first;
-                        merged = true;
-                    }
+                    int const end = std::max(same->first + same->count, tile.audioBarFirst + tile.audioBarChannels);
+                    same->first = std::min(same->first, tile.audioBarFirst);
+                    same->count = end - same->first;
                 }
-                if (!merged)
+                else
                 {
                     wants.push_back({tile.input, tile.audioBarFirst, tile.audioBarChannels});
                 }
             }
         }
-        std::vector<std::shared_ptr<AudioSnap>> sounds;
         std::uint64_t audioHead = 0;
         for (auto const& want : wants)
         {
-            sounds.push_back(audioSnap(want.input));
-            audioHead = std::max(audioHead, sounds.back()->headIndex);
+            auto const sound = audioSnap(want.input);
+            audioHead = std::max(audioHead, sound->headIndex);
+            FeedMeterRow row;
+            row.input = want.input;
+            row.first = want.first;
+            for (int c = 0; c < want.count && want.first + c < 16; ++c)
+            {
+                auto const ch = static_cast<std::size_t>(want.first + c);
+                row.channels.push_back({sound->ppm[ch], sound->hold[ch], sound->rms[ch]});
+            }
+            meters.rows.push_back(std::move(row));
         }
         mxlRational audioRate{48000, 1};
-        std::uint64_t const audioNs = audioHead == 0 ? 0 : mxlIndexToTimestamp(&audioRate, audioHead);
-        auto centi = [](double dbfs) {
-            double const v = std::isfinite(dbfs) ? std::clamp(dbfs, -300.0, 30.0) : -300.0;
-            return static_cast<std::int16_t>(std::lround(v * 100.0));
-        };
-        if (!feedMetersBinary)
-        {
-            std::string out = "{\"t\":\"m\",\"h\":" + std::to_string(tick.head) + ",\"v\":" + std::to_string(version) + ",\"i\":" + std::to_string(tick.index) +
-                              ",\"ptp\":" + std::to_string(tick.ptpNs) + ",\"at\":" + std::to_string(audioNs) + ",\"l\":[";
-            for (std::size_t k = 0; k < wants.size(); ++k)
-            {
-                out += std::string(k ? "," : "") + "[" + std::to_string(wants[k].input) + "," + std::to_string(wants[k].first);
-                for (int c = 0; c < wants[k].count; ++c)
-                {
-                    auto const ch = static_cast<std::size_t>(wants[k].first + c);
-                    char buf[64];
-                    std::snprintf(buf, sizeof(buf), ",%.1f,%.1f,%.1f", centi(sounds[k]->ppm[ch]) / 100.0, centi(sounds[k]->hold[ch]) / 100.0, centi(sounds[k]->rms[ch]) / 100.0);
-                    out += buf;
-                }
-                out += "]";
-            }
-            return out + "]}";
-        }
-        std::string out;
-        auto put = [&out](std::uint64_t value, int bytes) {
-            for (int b = 0; b < bytes; ++b)
-            {
-                out.push_back(static_cast<char>((value >> (8 * b)) & 0xff));
-            }
-        };
-        out.push_back('M');
-        put(static_cast<std::uint64_t>(tick.head), 1);
-        put(version & 0xffff, 2);
-        put(tick.index, 8);
-        put(tick.ptpNs, 8);
-        put(audioNs, 8);
-        put(wants.size(), 1);
-        for (std::size_t k = 0; k < wants.size(); ++k)
-        {
-            put(static_cast<std::uint64_t>(wants[k].input), 1);
-            put(static_cast<std::uint64_t>(wants[k].first), 1);
-            put(static_cast<std::uint64_t>(wants[k].count), 1);
-            for (int c = 0; c < wants[k].count; ++c)
-            {
-                auto const ch = static_cast<std::size_t>(wants[k].first + c);
-                for (double value : {sounds[k]->ppm[ch], sounds[k]->hold[ch], sounds[k]->rms[ch]})
-                {
-                    put(static_cast<std::uint16_t>(centi(value)), 2);
-                }
-            }
-        }
-        return out;
+        meters.audioNs = audioHead == 0 ? 0 : mxlIndexToTimestamp(&audioRate, audioHead);
+        return meters;
     }
 
-    // One thread for the feed: the head threads hand it each committed grain (index, layout),
-    // so serialising never runs on a compose thread.
     void feedMain()
     {
         pthread_setname_np(pthread_self(), "mv-feed");
@@ -645,6 +522,7 @@ struct Engine::Impl
             std::shared_ptr<Layout const> layout;
             std::string name;
             std::string formatToken;
+            bool burned = true;
             std::uint64_t version = 0;
             std::string inputs;
             std::uint64_t lastFullIndex = 0;
@@ -665,55 +543,75 @@ struct Engine::Impl
                 feedQueue.pop_front();
             }
             auto& state = heads[tick.head];
+            std::string const headLabel = std::to_string(tick.head);
+            bool const watched = runtime.feedClients(tick.head) > 0;
             auto const send = [&](std::string const& data, bool binary, char const* kind) {
+                if (!watched)
+                {
+                    return;
+                }
                 if (feedSink)
                 {
-                    feedSink(data, binary);
+                    feedSink(tick.head, data, binary);
                 }
-                metrics.inc("feed_messages_total", {{"kind", kind}});
-                metrics.inc("feed_bytes_total", {{"kind", kind}}, static_cast<double>(data.size()));
+                metrics.inc("feed_messages_total", {{"head", headLabel}, {"kind", kind}});
+                metrics.inc("feed_bytes_total", {{"head", headLabel}, {"kind", kind}}, static_cast<double>(data.size()));
             };
-            if (tick.layout != state.layout || tick.layoutName != state.name || tick.format.token() != state.formatToken)
+            // A new layout version: another layout, format or overlay mode, from this grain on.
+            if (tick.layout != state.layout || tick.layoutName != state.name || tick.format.token() != state.formatToken || tick.burned != state.burned)
             {
                 state.layout = tick.layout;
                 state.name = tick.layoutName;
                 state.formatToken = tick.format.token();
+                state.burned = tick.burned;
                 ++state.version;
-                auto msg = feedLayoutJson(tick, state.version);
+                FeedLayoutInfo info;
+                info.head = tick.head;
+                info.version = state.version;
+                info.index = tick.index;
+                info.taiNs = tick.taiNs;
+                info.name = tick.layoutName;
+                info.format = tick.format;
+                info.offsetGrains = config.inputOffsetGrains;
+                info.burned = tick.burned;
+                info.taiMinusUtcNs = static_cast<std::int64_t>(mxlGetTime()) -
+                                     static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+                info.timezone = localZoneName();
+                info.utcOffsetS = utcOffsetSeconds();
+                info.layout = tick.layout.get();
+                auto msg = feedLayoutJson(info);
                 send(msg, false, "layout");
                 std::lock_guard lock{feedWelcomeMu};
                 feedLayoutMsg[tick.head] = std::move(msg);
             }
             std::uint64_t const rate = static_cast<std::uint64_t>(std::max(1, tick.format.rateNum / std::max(1, tick.format.rateDen)));
-            auto inputs = feedInputsJson(tick.layout.get(), tick.format);
             bool const refresh = tick.index >= state.lastFullIndex + rate;
-            if (inputs != state.inputs || refresh)
+            // Unwatched heads only keep the welcome state fresh, once a second.
+            if (watched || refresh)
             {
-                bool const changed = inputs != state.inputs;
-                state.inputs = std::move(inputs);
-                state.lastFullIndex = tick.index;
-                auto msg = "{\"t\":\"state\",\"h\":" + std::to_string(tick.head) + ",\"v\":" + std::to_string(state.version) + ",\"i\":" +
-                           std::to_string(tick.index) + ",\"ptp\":" + std::to_string(tick.ptpNs) + ",\"changed\":" + (changed ? "true" : "false") +
-                           ",\"inputs\":" + state.inputs + "}";
-                send(msg, false, changed ? "state" : "state_refresh");
-                std::lock_guard lock{feedWelcomeMu};
-                feedStateMsg[tick.head] = std::move(msg);
+                auto inputs = feedInputsJson(feedInputs(tick.layout.get(), tick.format));
+                if (inputs != state.inputs || refresh)
+                {
+                    bool const changed = inputs != state.inputs;
+                    state.inputs = std::move(inputs);
+                    state.lastFullIndex = tick.index;
+                    auto msg = feedStateJson(tick.head, state.version, tick.index, tick.taiNs, changed, state.inputs);
+                    send(msg, false, changed ? "state" : "state_refresh");
+                    std::lock_guard lock{feedWelcomeMu};
+                    feedStateMsg[tick.head] = std::move(msg);
+                }
             }
-            int const div = std::max(1, static_cast<int>(rate) / feedMeterHz);
-            if (++state.meterDiv >= div)
+            int const div = std::max(1, static_cast<int>(rate) / config.feedMeterHz);
+            if (watched && ++state.meterDiv >= div)
             {
                 state.meterDiv = 0;
-                send(feedMeters(tick, state.version), feedMetersBinary, "meters");
+                send(feedMetersBinary(feedMeters(tick, state.version)), true, "meters");
             }
         }
     }
 
     void feedPush(FeedTick tick)
     {
-        if (!feedEnable)
-        {
-            return;
-        }
         {
             std::lock_guard lock{feedMu};
             if (feedQueue.size() > 200)
@@ -1983,6 +1881,19 @@ struct Engine::Impl
         };
         while (run.load())
         {
+            if (!runtime.headOverlayBurned(head))
+            {
+                // Overlay "none" (§6.5): nothing to blend; the next "burned" draws afresh.
+                if (last != nullptr)
+                {
+                    std::lock_guard<std::mutex> lock(overlayMu);
+                    overlays[static_cast<std::size_t>(head - 1)] = nullptr;
+                    last = nullptr;
+                    lastTiles.clear();
+                }
+                sleepUntilDue(due);
+                continue;
+            }
             auto const format = runtime.headFormat(head);
             auto const layout = layouts.layout(runtime.headLayout(head));
             Layout shown = layout ? *layout : Layout{};
@@ -2527,7 +2438,7 @@ struct Engine::Impl
                     outGrain.validSlices = outGrain.totalSlices;
                     outGrain.flags = 0;
                     mxlFlowWriterCommitGrain(videoWriter, &outGrain);
-                    feedPush(FeedTick{head, index, outputTime, layout, layoutToken, format});
+                    feedPush(FeedTick{head, index, outputTime, layout, layoutToken, format, withOverlay});
                     ++view.frames;
                     metrics.inc("output_frames_total", {{"head", std::to_string(head)}});
                 }
@@ -2966,14 +2877,11 @@ void Engine::start()
     impl_->overlays.assign(static_cast<std::size_t>(impl_->config.outputs), nullptr);
     for (int head = 1; head <= impl_->config.outputs; ++head)
     {
-        if (!impl_->headMosaicOnly(head))
-        {
-            impl_->threads.emplace_back([this, head] {
-                nameThread("mv-ovl" + std::to_string(head));
-                impl_->overlayMain(head);
-            });
-        }
-        logInfo("head_overlay", {{"head", std::to_string(head)}, {"mode", impl_->headMosaicOnly(head) ? "mosaic_only" : "burned_in"}});
+        impl_->threads.emplace_back([this, head] {
+            nameThread("mv-ovl" + std::to_string(head));
+            impl_->overlayMain(head);
+        });
+        logInfo("head_overlay", {{"head", std::to_string(head)}, {"overlay", impl_->runtime.headOverlayBurned(head) ? "burned" : "none"}});
         impl_->threads.emplace_back([this, head] {
             nameThread("mv-head" + std::to_string(head));
             impl_->headMain(head);
@@ -2983,31 +2891,26 @@ void Engine::start()
     {
         impl_->threads.emplace_back([this] { impl_->tslMain(); });
     }
-    if (impl_->feedEnable)
-    {
-        impl_->threads.emplace_back([this] { impl_->feedMain(); });
-    }
+    impl_->threads.emplace_back([this] { impl_->feedMain(); });
 }
 
-void Engine::setFeedSink(std::function<void(std::string const&, bool)> sink)
+void Engine::setFeedSink(std::function<void(int head, std::string const& data, bool binary)> sink)
 {
     impl_->feedSink = std::move(sink);
 }
 
-std::string Engine::feedWelcome() const
+std::string Engine::feedWelcome(int head) const
 {
+    std::vector<std::string> messages{feedHelloJson(head, impl_->runtime.headFormat(head))};
     std::lock_guard lock{impl_->feedWelcomeMu};
-    std::string out = "{\"t\":\"welcome\",\"msgs\":[";
-    bool first = true;
-    for (auto const* messages : {&impl_->feedLayoutMsg, &impl_->feedStateMsg})
+    for (auto const* stored : {&impl_->feedLayoutMsg, &impl_->feedStateMsg})
     {
-        for (auto const& [head, msg] : *messages)
+        if (auto const it = stored->find(head); it != stored->end())
         {
-            out += (first ? "" : ",") + msg;
-            first = false;
+            messages.push_back(it->second);
         }
     }
-    return out + "]}";
+    return feedWelcomeJson(messages);
 }
 
 void Engine::stop()

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(mxl-multiviewer VERSION 1.4.6 LANGUAGES CXX)
+project(mxl-multiviewer VERSION 1.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -48,6 +48,7 @@ add_library(mv-core STATIC
     src/media/alarm.cpp
     src/media/audioring.cpp
     src/media/overlay.cpp
+    src/media/feed.cpp
     src/config/config.cpp
     src/config/store.cpp
     src/domain/scan.cpp
@@ -106,6 +107,7 @@ if(MV_BUILD_TESTS)
         tests/unit/test_image.cpp
         tests/unit/test_preview.cpp
         tests/unit/test_compose.cpp
+        tests/unit/test_feed.cpp
     )
     target_include_directories(unit-tests PRIVATE src third_party)
     target_link_libraries(unit-tests PRIVATE mv-core)
