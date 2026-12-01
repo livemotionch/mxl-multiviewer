@@ -1,7 +1,8 @@
 <script setup>
 // One head's preview (§8.4), by MV_PREVIEW_MODE: its region of the WebRTC mosaic (the page's one
 // stream in a box of the region's aspect, cropped with a CSS transform), or its JPEG at MV_PREVIEW_FPS.
-// Emits `shown` at the first picture.
+// Emits `shown` at the first picture. The `overlay` slot lies exactly over the head's picture
+// (the preview's tile hit areas use it).
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { live } from "../api.js";
 import { headCrop, loadMap, preview, releasePreview, usePreview } from "../preview.js";
@@ -23,6 +24,11 @@ let using = false;
 const fps = computed(() => live.info?.preview_fps || 5);
 const src = computed(() => `/preview.jpg?head=${props.head}&t=${stamp.value}`);
 const crop = computed(() => headCrop(props.head));
+// The JPEG is the head's raster, so its box has the raster's aspect ("1920x1080p50").
+const jpegBox = computed(() => {
+  const m = /^(\d+)x(\d+)/.exec(live.outputs.find((o) => o.index === props.head)?.format || "");
+  return m ? { "--ar": (Number(m[1]) / Number(m[2])).toFixed(6) } : {};
+});
 const message = computed(() => {
   if (mode.value === "webrtc") {
     if (preview.state === "error") return `WebRTC preview unavailable (${preview.error}), retrying…`;
@@ -79,18 +85,21 @@ onUnmounted(() => {
         playsinline
         @loadeddata="emit('shown')"
       ></video>
+      <slot name="overlay" />
     </div>
-    <img
-      v-else-if="mode === 'jpeg'"
-      v-show="!failed"
-      :src="src"
-      :alt="`Output ${head} preview`"
-      @load="
-        failed = false;
-        emit('shown');
-      "
-      @error="failed = true"
-    />
+    <div v-else-if="mode === 'jpeg'" class="head-box" :style="jpegBox">
+      <img
+        v-show="!failed"
+        :src="src"
+        :alt="`Output ${head} preview`"
+        @load="
+          failed = false;
+          emit('shown');
+        "
+        @error="failed = true"
+      />
+      <slot name="overlay" />
+    </div>
     <div v-if="message" class="stage-empty">{{ message }}</div>
   </div>
 </template>

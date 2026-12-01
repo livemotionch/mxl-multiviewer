@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Web UI: layouts get their own page, the layout on air changes from a dialog, and a tile's source is picked on the preview.
+
+- **Layouts** page (`#layouts`): every layout as a card with a drawing of its tiles, where it is on air, start layout and unsaved edits; New, Import / export, Activate and Delete are there. A card opens the editor at `#layouts/<name>`, which keeps Save, Save as, Discard, Delete, Preset defaults, Export and Activate; the layout drop-down is gone. `#layout` still opens the page.
+- **Preview**: the layout drop-down and Activate are replaced by the layout on air (drawing and name) with **Change layout…** (a dialog of the layouts as drawings; Take) and Edit.
+- **Source per tile**: click an input tile on the preview picture to choose its input from a list (number, source label, state, inputs already on screen, filter by number or name). The tile's `input` is saved into the layout on air (`PUT /api/v1/layouts/{name}`) and shows at the next frame. In the editor, double-click or Enter on an input tile opens the same list.
+- No API, setting or metric change.
+
 ## 1.4.6
 
 Output counters on `/metrics` from the start (platform: dashboards showed "no data" for late and missed frames on 1.4.5).

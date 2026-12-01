@@ -1,43 +1,42 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted } from "vue";
 import { live, startLive, stopLive } from "./api.js";
+import { followHash, navigate, route } from "./router.js";
 import Pill from "./components/Pill.vue";
 import PreviewTab from "./components/PreviewTab.vue";
 import LayoutTab from "./components/LayoutTab.vue";
+import LayoutsPage from "./components/LayoutsPage.vue";
 import InputsTab from "./components/InputsTab.vue";
 import AlarmsTab from "./components/AlarmsTab.vue";
 import SettingsTab from "./components/SettingsTab.vue";
 
 const tabs = [
   { id: "preview", label: "Preview", component: PreviewTab, full: true },
-  { id: "layout", label: "Layout", component: LayoutTab, full: true },
+  { id: "layouts", label: "Layouts", component: LayoutsPage, full: true },
   { id: "inputs", label: "Inputs", component: InputsTab },
   { id: "alarms", label: "Alarms", component: AlarmsTab },
   { id: "settings", label: "Settings", component: SettingsTab },
 ];
 
-const current = ref("preview");
+const current = computed(() => (tabs.some((t) => t.id === route.page) ? route.page : "preview"));
 const tab = computed(() => tabs.find((t) => t.id === current.value));
+// #layouts/<name> is the editor of that layout.
+const page = computed(() => (current.value === "layouts" && route.arg ? { component: LayoutTab, props: { name: route.arg } } : { component: tab.value.component, props: {} }));
 
-function onHash() {
-  const id = location.hash.slice(1);
-  if (tabs.some((t) => t.id === id)) current.value = id;
-}
 function go(id) {
-  current.value = id;
-  location.hash = id;
+  navigate(id);
 }
+let unfollow = () => {};
 
 const head = computed(() => live.outputs[0]);
 const routed = computed(() => live.inputs.filter((i) => i.video?.enable).length);
 
 onMounted(() => {
-  onHash();
-  window.addEventListener("hashchange", onHash);
+  unfollow = followHash();
   startLive();
 });
 onUnmounted(() => {
-  window.removeEventListener("hashchange", onHash);
+  unfollow();
   stopLive();
 });
 </script>
@@ -74,6 +73,6 @@ onUnmounted(() => {
     </button>
   </nav>
   <main :class="{ full: tab.full }">
-    <component :is="tab.component" />
+    <component :is="page.component" v-bind="page.props" />
   </main>
 </template>

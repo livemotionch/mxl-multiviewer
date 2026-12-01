@@ -65,6 +65,32 @@ export async function saveAs(name) {
   editor.current = name;
 }
 
+/**
+ * Puts input `input` on tile `tileId` of the saved layout `name` and saves it, so the change is on
+ * air at the next frame wherever the layout is (the preview's source picker). It starts from the
+ * server's copy, so edits made elsewhere stay; unsaved edits in the editor stay drafts and take the
+ * new input too.
+ */
+export async function setTileInput(name, tileId, input) {
+  const book = await api.get("/api/v1/layouts");
+  const layout = book.layouts.find((l) => l.name === name);
+  const tile = layout?.tiles.find((t) => t.id === tileId);
+  if (!tile) throw new Error(`Layout ${name} has no tile ${tileId} any more.`);
+  tile.input = input;
+  const draft = editor.drafts[name];
+  const kept = draft && isDirty(name) ? draft : null;
+  const stored = await api.put(`/api/v1/layouts/${encodeURIComponent(name)}`, layout);
+  editor.book = book;
+  editor.saved = Object.fromEntries(book.layouts.map((l) => [l.name, JSON.stringify(l)]));
+  remember(stored);
+  if (kept) {
+    const mine = kept.tiles.find((t) => t.id === tileId);
+    if (mine) mine.input = input;
+    editor.drafts[name] = kept;
+  }
+  return stored;
+}
+
 export async function removeLayout(name) {
   await api.del(`/api/v1/layouts/${encodeURIComponent(name)}`);
   delete editor.drafts[name];

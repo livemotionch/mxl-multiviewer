@@ -71,7 +71,8 @@ function hand(degrees, length) {
       height: tile.rect.h * 100 + '%',
       zIndex: tile.z + 1,
     }"
-    :title="`${tile.id} · ${tile.content}`"
+    :data-id="tile.id"
+    :title="tile.content === 'input' ? `${tile.id} · input ${tile.input}` : `${tile.id} · ${tile.content}`"
     @pointerdown="$emit('grab', $event)"
   >
     <template v-if="tile.content === 'input'">
