@@ -64,11 +64,13 @@ RUN git init /opt/nmos-cpp \
 
 COPY . /src
 COPY --from=webui /web/dist /src/web/dist
+# UNIT_TESTS=0 skips the unit tests (Livemotion's image builds: build and a smoke test only).
+ARG UNIT_TESTS=1
 RUN cmake -S /src -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_PREFIX_PATH="/opt/mxl;/tmp/mxl/build/vcpkg_installed/x64-linux" \
         -DMV_WITH_NMOS=ON -DNMOS_CPP_DIR=/opt/nmos-cpp/Development \
     && cmake --build /src/build -j"$(nproc)" \
-    && /src/build/unit-tests
+    && if [ "${UNIT_TESTS}" = 1 ]; then /src/build/unit-tests; fi
 
 FROM ubuntu:24.04 AS runtime
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
