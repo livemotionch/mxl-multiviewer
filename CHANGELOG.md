@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.1-lm (Livemotion branch `livemotion`)
+
+A `video/v210a` input (a browser graphic with its key) costs no more than a v210 input unless a tile asks for its key.
+
+- Tile `key` (default false): only a tile with it lays a v210a input over what is below by its key plane. Without it the tile shows the fill alone, as on an SDI fill monitor, and the input is read like v210 (in place on the CPU backend: no unpack, no generic scaler, no blend). An input is read with its key while any head's tile of it keys. Before, every v210a tile was keyed, which the CPU backend can't do at 50p.
+- Web UI: "Key over what is below (v210a inputs)" in the tile inspector.
+- Tests: `test_layout.cpp` (the field, a layout without it), `tests/integration/keyed.sh` (the same tiles without `key` show the fill alone).
+
 ## 1.5.0-lm (Livemotion branch `livemotion`)
 
 Browser-drawn overlays (docs/browser-overlays.md §7, SPECIFICATION §6.5), on top of the CPU-backend work below. A multiview watched only in browsers no longer needs its overlay burned in: per 1080p head with 16 tiles × 8 meters that saves 0.4–0.7 of a core on the CPU backend and about 1.2 Mbit/s at equal quality, and text stays sharp at any window size.

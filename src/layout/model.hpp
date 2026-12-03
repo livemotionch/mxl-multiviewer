@@ -117,6 +117,10 @@ struct Tile
     bool latency = false;
     bool safeArea = false;
     bool centre = false;
+    // A video/v210a input keyed over what is below the tile (its key plane). Off (the default):
+    // only the fill is read and shown, as cheap as a v210 input (an SDI fill monitor); a CPU
+    // multiviewer can't key a tile at 50p.
+    bool key = false;
     std::vector<std::string> aspectMarkers;
     ClockStyle clockStyle = ClockStyle::Digital;
     ClockZone clockZone = ClockZone::Utc;

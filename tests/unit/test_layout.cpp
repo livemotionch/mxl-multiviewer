@@ -49,6 +49,31 @@ TEST_CASE("presets cover the canvas without leaving it")
     CHECK_FALSE(saved.tiles[0].audioBars);
 }
 
+TEST_CASE("a tile keys a v210a input only with key (1.5.1)")
+{
+    Layout layout;
+    layout.name = "keys";
+    Tile fill;
+    fill.id = "fill";
+    fill.rect = {0, 0, 0.5, 1};
+    Tile keyed = fill;
+    keyed.id = "keyed";
+    keyed.key = true;
+    keyed.rect = {0.5, 0, 0.5, 1};
+    layout.tiles = {fill, keyed};
+    CHECK_FALSE(fill.key);
+    auto const json = layoutToJson(layout);
+    CHECK(json.find("\"key\":true") != std::string::npos);
+    Layout parsed;
+    REQUIRE_FALSE(parseLayout(json, parsed, 4).has_value());
+    CHECK_FALSE(parsed.tiles[0].key);
+    CHECK(parsed.tiles[1].key);
+    // A layout of before (no `key`): the fill alone.
+    Layout old;
+    REQUIRE_FALSE(parseLayout(R"({"version":1,"name":"old","tiles":[{"id":"a","input":1,"rect":{"x":0,"y":0,"w":1,"h":1}}]})", old, 4).has_value());
+    CHECK_FALSE(old.tiles[0].key);
+}
+
 TEST_CASE("layout json escapes quotes and backslashes")
 {
     Layout layout;

@@ -248,7 +248,12 @@ function toggleMarker(marker) {
           </select>
         </Field>
       </div>
-      <p class="note">A tile shows an input number. Which source is on that input is set by NMOS routing (IS-05), not here.</p>
+      <label class="check"><input v-model="tile.key" type="checkbox" /> Key over what is below (v210a inputs)</label>
+      <p class="note">
+        A tile shows an input number. Which source is on that input is set by NMOS routing (IS-05), not here. An input with a key (v210a, a
+        graphic) shows its fill only, as cheap as any input; with Key its transparency lays it over the tiles below (slow on the CPU
+        backend: use a GPU).
+      </p>
     </div>
 
     <div class="panel">

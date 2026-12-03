@@ -3,7 +3,8 @@
 # 1.4.4 the CPU backend blended the key into the tile's own image and then copied that image
 # opaque onto the canvas, so the picture under a keyed tile was hidden. Input 1 is an opaque
 # picture (luma 800) on the left three quarters; inputs 2-4 are luma 200 with key 0, 1023 and 512
-# in tiles over it; input 4 is also shown over the layout background (#000000, luma 64).
+# in tiles over it; input 4 is also shown over the layout background (#000000, luma 64). 1.5.1:
+# only tiles with `key` key; the same tiles without it show the fill (luma 200) alone.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -84,8 +85,8 @@ done
 
 # Plain tiles (no caption, bars, format label or alarm display) with fill, so the picture covers
 # each tile. The base tile is 144×108; the keyed tiles are 48×54 along the top, z above it.
-tile() { echo "{\"id\":\"$1\",\"input\":$2,\"z\":$3,\"scale\":\"fill\",\"umd\":false,\"format_label\":false,\"audio_bars\":false,\"alarm_border\":false,\"alarm_labels\":false,\"rect\":{\"x\":$4,\"y\":0,\"w\":$5,\"h\":$6}}"; }
-LAYOUT="{\"version\":1,\"name\":\"keyed\",\"background\":\"#000000\",\"tiles\":[$(tile base 1 0 0 0.75 1),$(tile k0 2 1 0 0.25 0.5),$(tile kfull 3 1 0.25 0.25 0.5),$(tile kmid 4 1 0.5 0.25 0.5),$(tile kbg 4 1 0.75 0.25 0.5)]}"
+tile() { echo "{\"id\":\"$1\",\"input\":$2,\"z\":$3,\"key\":${7:-false},\"scale\":\"fill\",\"umd\":false,\"format_label\":false,\"audio_bars\":false,\"alarm_border\":false,\"alarm_labels\":false,\"rect\":{\"x\":$4,\"y\":0,\"w\":$5,\"h\":$6}}"; }
+LAYOUT="{\"version\":1,\"name\":\"keyed\",\"background\":\"#000000\",\"tiles\":[$(tile base 1 0 0 0.75 1),$(tile k0 2 1 0 0.25 0.5 true),$(tile kfull 3 1 0.25 0.25 0.5 true),$(tile kmid 4 1 0.5 0.25 0.5 true),$(tile kbg 4 1 0.75 0.25 0.5 true)]}"
 curl -sf -X PUT -H 'Content-Type: application/json' -d "$LAYOUT" "http://127.0.0.1:${WEB_PORT}/api/v1/layouts/keyed" >/dev/null
 curl -sf -X POST "http://127.0.0.1:${WEB_PORT}/api/v1/layouts/keyed/activate" >/dev/null
 
@@ -109,6 +110,26 @@ echo "key0=$K0 key1023=$KFULL key512=$KMID key512-on-background=$KBG base=$UNDER
 if [[ "$ok" != 1 ]]; then
   echo "keyed tiles are not laid over what is under them" >&2
   api /api/v1/inputs >&2 || true
+  exit 1
+fi
+
+# The same tiles without `key`: the fill alone (luma 200), whatever the key; the base below.
+LAYOUT="{\"version\":1,\"name\":\"fill\",\"background\":\"#000000\",\"tiles\":[$(tile base 1 0 0 0.75 1),$(tile k0 2 1 0 0.25 0.5),$(tile kfull 3 1 0.25 0.25 0.5),$(tile kmid 4 1 0.5 0.25 0.5),$(tile kbg 4 1 0.75 0.25 0.5)]}"
+curl -sf -X PUT -H 'Content-Type: application/json' -d "$LAYOUT" "http://127.0.0.1:${WEB_PORT}/api/v1/layouts/fill" >/dev/null
+curl -sf -X POST "http://127.0.0.1:${WEB_PORT}/api/v1/layouts/fill/activate" >/dev/null
+ok=0
+for _ in $(seq 1 50); do
+  alive
+  sleep 0.2
+  K0="$(sample 24 27)"; KFULL="$(sample 72 27)"; KMID="$(sample 120 27)"; KBG="$(sample 168 27)"; UNDER="$(sample 72 81)"
+  if near "$K0" 200 && near "$KFULL" 200 && near "$KMID" 200 && near "$KBG" 200 && near "$UNDER" 800; then
+    ok=1
+    break
+  fi
+done
+echo "unkeyed: key0=$K0 key1023=$KFULL key512=$KMID key512-on-background=$KBG base=$UNDER"
+if [[ "$ok" != 1 ]]; then
+  echo "tiles without key do not show the fill alone" >&2
   exit 1
 fi
 

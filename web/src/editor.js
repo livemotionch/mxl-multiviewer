@@ -128,6 +128,7 @@ export function makeTile(content, id, rect, z) {
     latency: false,
     safe_area: false,
     centre: false,
+    key: false,
     aspect_markers: [],
     clock_style: "digital",
     clock_zone: "utc",

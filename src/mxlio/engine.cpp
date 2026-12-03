@@ -313,6 +313,22 @@ struct Engine::Impl
     // alarms of the others are taken from the grain in place. All set until a head has run.
     std::unique_ptr<std::atomic<std::uint64_t>[]> shownInputs;
 
+    // Per head, the inputs a tile keys (`key`, bit n − 1 for input n). A v210a input no tile keys is
+    // read as v210 (the fill only, in place on the CPU backend). None until a head has run.
+    std::unique_ptr<std::atomic<std::uint64_t>[]> keyedInputs;
+
+    bool inputKeyed(int input) const
+    {
+        for (int head = 0; head < config.outputs; ++head)
+        {
+            if ((keyedInputs[static_cast<std::size_t>(head)].load(std::memory_order_relaxed) >> (input - 1)) & 1u)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool inputShown(int input) const
     {
         for (int head = 0; head < config.outputs; ++head)
@@ -358,9 +374,11 @@ struct Engine::Impl
     {
         videoRoutes.resize(static_cast<std::size_t>(config.maxInputs));
         shownInputs = std::make_unique<std::atomic<std::uint64_t>[]>(static_cast<std::size_t>(std::max(1, config.outputs)));
+        keyedInputs = std::make_unique<std::atomic<std::uint64_t>[]>(static_cast<std::size_t>(std::max(1, config.outputs)));
         for (int head = 0; head < std::max(1, config.outputs); ++head)
         {
             shownInputs[static_cast<std::size_t>(head)].store(~0ull);
+            keyedInputs[static_cast<std::size_t>(head)].store(0);
         }
         audioRoutes.resize(static_cast<std::size_t>(config.maxInputs));
         snaps.resize(static_cast<std::size_t>(config.maxInputs));
@@ -1087,7 +1105,9 @@ struct Engine::Impl
                 grainRate = info.config.common.grainRate;
             }
             auto const fillBytes = static_cast<std::size_t>(rowBytes) * static_cast<std::size_t>(height);
-            bool const withKey = meta.alpha && grain.grainSize >= layout.fillBytes + layout.keyBytes && layout.keyBytes > 0;
+            // The key plane only for an input a tile keys (`key`); else the fill alone, read like
+            // v210 (in place on the CPU backend, no unpack, no blend).
+            bool const withKey = meta.alpha && inputKeyed(input) && grain.grainSize >= layout.fillBytes + layout.keyBytes && layout.keyBytes > 0;
             std::uint8_t const* alphaKey = withKey ? payload + layout.fillBytes : nullptr;
             // Interlaced: the frame is this field and the one before it (grain index - 1), woven
             // (§5.3). The newest field is shown (bobbed); without the field before it (the first
@@ -1236,7 +1256,7 @@ struct Engine::Impl
             else if (saved.gpu == nullptr)
             {
                 auto frame = std::make_shared<Frame422>();
-                frame->allocate(width, height, meta.alpha);
+                frame->allocate(width, height, alphaKey != nullptr);
                 unpackV210(packedFrame(), rowBytes, *frame);
                 if (frameKey != nullptr)
                 {
@@ -1253,7 +1273,7 @@ struct Engine::Impl
             saved.rateDen = meta.rateDen;
             saved.interlaced = meta.interlaced;
             saved.bob = bob;
-            saved.alpha = meta.alpha;
+            saved.alpha = alphaKey != nullptr;
             saved.mediaType = meta.mediaType;
             next->grains.push_back(saved);
             std::uint64_t slowestHeadNs = 0;
@@ -2089,14 +2109,20 @@ struct Engine::Impl
             };
             std::vector<Source> sources;
             std::uint64_t shownMask = 0;
+            std::uint64_t keyedMask = 0;
             for (auto const& tile : tiles)
             {
                 if (tile.content == TileContent::Input && tile.input >= 1 && tile.input <= 64)
                 {
                     shownMask |= 1ull << (tile.input - 1);
+                    if (tile.key)
+                    {
+                        keyedMask |= 1ull << (tile.input - 1);
+                    }
                 }
             }
             shownInputs[static_cast<std::size_t>(head - 1)].store(shownMask, std::memory_order_relaxed);
+            keyedInputs[static_cast<std::size_t>(head - 1)].store(keyedMask, std::memory_order_relaxed);
             std::uint64_t const frameDur = mxlIndexToTimestamp(&rate, 1);
             std::uint64_t const offset = frameDur * static_cast<std::uint64_t>(config.inputOffsetGrains);
             std::uint64_t const outputTime = when;

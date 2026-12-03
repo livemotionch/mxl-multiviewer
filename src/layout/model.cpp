@@ -682,6 +682,7 @@ std::optional<std::string> parseLayout(std::string const& body, Layout& out, int
         tile.latency = flag(tileObj, "latency", false);
         tile.safeArea = flag(tileObj, "safe_area", false);
         tile.centre = flag(tileObj, "centre", false);
+        tile.key = flag(tileObj, "key", false);
         if (auto const markers = tileObj.find("aspect_markers"); markers != tileObj.end() && markers->second.is<picojson::array>())
         {
             for (auto const& marker : markers->second.get<picojson::array>())
@@ -751,7 +752,8 @@ std::string layoutToJson(Layout const& layout)
             << ",\"alarm_border\":" << (tile.alarmBorder ? "true" : "false") << ",\"alarm_labels\":" << (tile.alarmLabels ? "true" : "false")
             << ",\"alarm_label_position\":\"" << alarmLabelPositionToString(tile.alarmLabelPosition) << '"'
             << ",\"format_label\":" << (tile.formatLabel ? "true" : "false") << ",\"latency\":" << (tile.latency ? "true" : "false")
-            << ",\"safe_area\":" << (tile.safeArea ? "true" : "false") << ",\"centre\":" << (tile.centre ? "true" : "false") << ",\"aspect_markers\":[";
+            << ",\"safe_area\":" << (tile.safeArea ? "true" : "false") << ",\"centre\":" << (tile.centre ? "true" : "false")
+            << ",\"key\":" << (tile.key ? "true" : "false") << ",\"aspect_markers\":[";
         for (std::size_t m = 0; m < tile.aspectMarkers.size(); ++m)
         {
             if (m != 0)
