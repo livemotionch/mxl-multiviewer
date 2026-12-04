@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.1-lm.2 (Livemotion branch `livemotion`)
+
+Tally over IS-07 (lm-mxl-stack `docs/tally-is07.md`, phase 3): the stack's tally reaches the multiviewer as NMOS IS-07 events, one path for every function, instead of `PUT /api/v1/tally`.
+
+- Per input two IS-07 receivers, `MV In <n> Tally Program` and `MV In <n> Tally Preview` (boolean, WebSocket transport, the contract's IS-04 and IS-05 resources), on nmos-cpp's IS-07 support. An IS-05 activation subscribes to the source; Program lights the right lamp red, Preview the left lamp green, as the stack's `PUT /api/v1/tally` did. While an input's receivers are activated, TSL colours and `PUT /api/v1/tally` for it are ignored (`PUT` lists it in `ignored`).
+- Lost link (no message for 12 s, a failed or closed connection): lamps off and an amber `TALLY LOST` caption on the input's tiles; reconnects by itself (1 s doubling to 10 s) and shows the state again.
+- `tally_state` `{program, preview, link, path}` per input in `GET /api/v1/inputs`, `/statusz` and the events WebSocket; `tl` (the link) per input in the head feed's `state`; `tally_program`/`tally_preview` receiver ids in `GET /api/v1/info`. Metric `mxl_multiviewer_tally_latency_seconds{input}` (receipt − `creation_timestamp`).
+- TSL and `PUT /api/v1/tally` stay (`PUT` goes in the stack plan's phase 6).
+- Tests: `tests/unit/test_tally.cpp` (messages, link table, mapping, precedence), overlay caption and API in `test_media.cpp`/`test_feed.cpp`; `tests/integration/tally_is07.sh` with a fake IS-07 source.
+
 ## 1.5.1-lm (Livemotion branch `livemotion`)
 
 A `video/v210a` input (a browser graphic with its key) costs no more than a v210 input unless a tile asks for its key.

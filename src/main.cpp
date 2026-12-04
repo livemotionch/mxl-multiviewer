@@ -20,6 +20,7 @@
 #include "ops/webui_generated.hpp"
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -132,6 +133,22 @@ int main(int argc, char** argv)
         mv::Engine engine(config, runtime, layouts, metrics, images);
         mv::NmosNode node(config, [&](int input, bool video, bool enable, std::string domain, std::string flow, std::string sender) {
             engine.setRoute(input, video, enable, std::move(domain), std::move(flow), std::move(sender));
+        });
+        // IS-07 tally (Livemotion, §7): Program → right lamp red, Preview → left lamp green; the
+        // composer stamps the change with the first grain it composes with it (feed `state`).
+        node.setTallyCallback([&](int input, lm::tally::Kind kind, bool value, lm::tally::Link link, std::int64_t originNs, std::int64_t creationNs) {
+            (void)originNs;
+            runtime.setIs07Tally(input, kind == lm::tally::Kind::Program, link != lm::tally::Link::None, value, link == lm::tally::Link::Lost);
+            if (creationNs > 0)
+            {
+                // Receipt − creation_timestamp. NMOS TAI is UTC + 37 s here, as the orchestrator and
+                // nmos-cpp stamp it (CLOCK_TAI is not set up on every host).
+                auto const utcNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                auto const receivedNs = static_cast<std::int64_t>(utcNs) + 37'000'000'000LL;
+                metrics.observe("tally_latency_seconds", {{"input", std::to_string(input)}}, static_cast<double>(std::max<std::int64_t>(0, receivedNs - creationNs)) / 1e9);
+            }
+            mv::logInfo("tally_is07", {{"input", std::to_string(input)}, {"kind", lm::tally::kindName(kind)}, {"value", value ? "true" : "false"},
+                                         {"link", lm::tally::linkName(link)}});
         });
         engine.setFlowCallback([&](int head, std::string const& videoFlow, std::string const& audioFlow, mv::VideoFormat const& format) {
             node.updateOutputFlow(head, videoFlow, audioFlow, format);

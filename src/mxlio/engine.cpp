@@ -457,6 +457,7 @@ struct Engine::Impl
             in.lh = view.tslLh;
             in.rh = view.tslRh;
             in.textTally = view.tslTextTally;
+            in.tallyLink = view.tallyLink;
             in.audio = sound->state;
             in.channels = sound->channels;
             auto add = [&](bool on, char const* name) {
@@ -1758,6 +1759,7 @@ struct Engine::Impl
             item.textTallyBg = tallyTextOn(layout, tile);
             item.tallyBorder = tile.tallyBorder;
             item.tallyLamp = tile.tallyLamp;
+            item.tallyLost = isInput && viewIn.tallyLink == "lost";
             item.umdFg = tallyRgba(item.tally);
             // Bars only on input tiles; the flag is ignored on clock, label, and empty tiles.
             item.bars = tile.audioBars && isInput;

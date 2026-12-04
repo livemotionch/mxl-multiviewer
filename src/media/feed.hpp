@@ -45,6 +45,8 @@ struct FeedInput
     int lh = 0;
     int rh = 0;
     int textTally = 0;
+    // The IS-07 tally link (Livemotion): "ok", "lost" (lamps off, TALLY LOST) or "none".
+    std::string tallyLink = "none";
     // "NO SIGNAL", "WAITING", "UNSUPPORTED", "NOT ROUTED" or empty (§6.4).
     std::string slate;
     // The format caption ("1080p50"), empty while a slate shows.

@@ -90,7 +90,7 @@ std::string feedInputsJson(std::vector<FeedInput> const& inputs)
             alarms += (alarms.empty() ? "" : ",") + str(alarm);
         }
         out += std::string(k ? "," : "") + "{\"n\":" + std::to_string(in.input) + ",\"text\":" + str(in.text) + ",\"tally\":" + std::to_string(in.tally) +
-               ",\"lh\":" + std::to_string(in.lh) + ",\"rh\":" + std::to_string(in.rh) + ",\"tt\":" + std::to_string(in.textTally) + ",\"slate\":" + str(in.slate) +
+               ",\"lh\":" + std::to_string(in.lh) + ",\"rh\":" + std::to_string(in.rh) + ",\"tt\":" + std::to_string(in.textTally) + ",\"tl\":" + str(in.tallyLink) + ",\"slate\":" + str(in.slate) +
                ",\"fmt\":" + str(in.format) + ",\"audio\":" + str(in.audio) + ",\"ch\":" + std::to_string(in.channels) + ",\"alarms\":[" + alarms + "]}";
     }
     return out + "]";

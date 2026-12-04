@@ -253,3 +253,38 @@ TEST_CASE("PUT /api/v1/tally sets the colours by input and keeps the TSL text")
     CHECK(rig.put("/api/v1/tally", R"({"inputs":[{"input":2,"lh":0},{"input":1,"rh":9}]})").status == 400);
     CHECK(rig.runtime.inputs()[1].tally == 2);
 }
+
+TEST_CASE("with IS-07 tally on an input, PUT /api/v1/tally ignores it; GET /api/v1/inputs has tally_state")
+{
+    Rig rig;
+    rig.runtime.setIs07Tally(2, true, true, true, false);
+    auto const response = rig.put("/api/v1/tally", R"({"inputs":[{"input":1,"rh":1},{"input":2,"lh":2}]})");
+    CHECK(response.status == 200);
+    CHECK(parsed(response.body).get("ignored").get(0).get<double>() == 2);
+    auto const inputs = parsed(rig.api.handle(HttpRequest{"GET", "/api/v1/inputs", {}, {}, {}}).body).get("inputs");
+    auto const one = inputs.get(0).get("tally_state");
+    CHECK(one.get("program").get<bool>());
+    CHECK(one.get("path").get<std::string>() == "api");
+    CHECK(one.get("link").get<std::string>() == "none");
+    auto const two = inputs.get(1).get("tally_state");
+    CHECK(two.get("program").get<bool>());
+    CHECK_FALSE(two.get("preview").get<bool>());
+    CHECK(two.get("path").get<std::string>() == "is07");
+    CHECK(two.get("link").get<std::string>() == "ok");
+    CHECK(inputs.get(1).get("tsl_rh").get<double>() == 1);
+    CHECK(inputs.get(1).get("tsl_lh").get<double>() == 0);
+    // Lost: the feed's per-input state says so (tl) and the lamps are off.
+    rig.runtime.setIs07Tally(2, true, true, false, true);
+    auto const lost = parsed(rig.api.handle(HttpRequest{"GET", "/api/v1/inputs", {}, {}, {}}).body).get("inputs").get(1);
+    CHECK(lost.get("tally_state").get("link").get<std::string>() == "lost");
+    CHECK(lost.get("tsl_rh").get<double>() == 0);
+}
+
+TEST_CASE("feed state carries the IS-07 tally link per input")
+{
+    FeedInput in;
+    in.input = 4;
+    in.tallyLink = "lost";
+    auto const json = feedInputsJson({in});
+    CHECK(json.find("\"tl\":\"lost\"") != std::string::npos);
+}

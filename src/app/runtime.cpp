@@ -71,6 +71,46 @@ void RuntimeModel::setInputAudio(InputView const& view)
     }
 }
 
+namespace
+{
+bool hasRed(int colour)
+{
+    return colour == 1 || colour == 3;
+}
+
+bool hasGreen(int colour)
+{
+    return colour == 2 || colour == 3;
+}
+
+bool is07Drives(InputView const& slot)
+{
+    return slot.is07Active[0] || slot.is07Active[1];
+}
+
+void applyColours(InputView& slot, int lh, int rh, int text, char const* path)
+{
+    TallyUpdate update;
+    update.lh = lh;
+    update.rh = rh;
+    update.text = text;
+    slot.tally = effectiveTally(update);
+    slot.tslLh = lh;
+    slot.tslRh = rh;
+    slot.tslTextTally = text;
+    slot.tallyProgram = hasRed(rh);
+    slot.tallyPreview = hasGreen(lh);
+    slot.tallyLink = "none";
+    slot.tallyPath = path;
+}
+} // namespace
+
+std::string tallyStateJson(InputView const& view)
+{
+    return std::string("{\"program\":") + (view.tallyProgram ? "true" : "false") + ",\"preview\":" + (view.tallyPreview ? "true" : "false") +
+           ",\"link\":\"" + view.tallyLink + "\",\"path\":\"" + view.tallyPath + "\"}";
+}
+
 void RuntimeModel::setTally(int input, TallyUpdate const& update)
 {
     std::lock_guard lock{mutex_};
@@ -78,28 +118,55 @@ void RuntimeModel::setTally(int input, TallyUpdate const& update)
     {
         auto& slot = inputs_[static_cast<std::size_t>(input - 1)];
         slot.tslText = update.textValue;
-        slot.tally = effectiveTally(update);
-        slot.tslLh = update.lh;
-        slot.tslRh = update.rh;
-        slot.tslTextTally = update.text;
+        if (is07Drives(slot))
+        {
+            return;
+        }
+        applyColours(slot, update.lh, update.rh, update.text, "tsl");
     }
 }
 
-void RuntimeModel::setTallyColours(int input, int lh, int rh, int text)
+bool RuntimeModel::setTallyColours(int input, int lh, int rh, int text)
 {
     std::lock_guard lock{mutex_};
-    if (input >= 1 && input <= static_cast<int>(inputs_.size()))
+    if (input < 1 || input > static_cast<int>(inputs_.size()))
     {
-        auto& slot = inputs_[static_cast<std::size_t>(input - 1)];
-        TallyUpdate update;
-        update.lh = lh;
-        update.rh = rh;
-        update.text = text;
-        slot.tally = effectiveTally(update);
-        slot.tslLh = lh;
-        slot.tslRh = rh;
-        slot.tslTextTally = text;
+        return false;
     }
+    auto& slot = inputs_[static_cast<std::size_t>(input - 1)];
+    if (is07Drives(slot))
+    {
+        return false;
+    }
+    applyColours(slot, lh, rh, text, "api");
+    return true;
+}
+
+void RuntimeModel::setIs07Tally(int input, bool program, bool active, bool value, bool lost)
+{
+    std::lock_guard lock{mutex_};
+    if (input < 1 || input > static_cast<int>(inputs_.size()))
+    {
+        return;
+    }
+    auto& slot = inputs_[static_cast<std::size_t>(input - 1)];
+    std::size_t const k = program ? 0 : 1;
+    slot.is07Active[k] = active;
+    slot.is07Value[k] = active && !lost && value;
+    slot.is07Lost[k] = active && lost;
+    if (!is07Drives(slot))
+    {
+        // Both deactivated: off until TSL or PUT sets the input again.
+        applyColours(slot, 0, 0, 0, "none");
+        return;
+    }
+    bool const anyLost = slot.is07Lost[0] || slot.is07Lost[1];
+    // Program → right lamp red, Preview → left lamp green (as the stack's PUT /api/v1/tally).
+    // A lost link is unknown: lamps off and TALLY LOST on the tile.
+    bool const red = !anyLost && slot.is07Value[0];
+    bool const green = !anyLost && slot.is07Value[1];
+    applyColours(slot, green ? 2 : 0, red ? 1 : 0, 0, "is07");
+    slot.tallyLink = anyLost ? "lost" : "ok";
 }
 
 void RuntimeModel::addLate(int input)

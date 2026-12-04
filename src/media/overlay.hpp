@@ -107,6 +107,8 @@ struct OverlayTile
     bool textTallyBg = false;
     bool tallyBorder = false;
     bool tallyLamp = false;
+    // The IS-07 tally link is lost (Livemotion): an amber TALLY LOST caption (lamps are off).
+    bool tallyLost = false;
     // Audio bars (§5.7). Only input tiles set this.
     bool bars = false;
     // False when the input's audio leg is not routed: dim, empty bars with a strike.

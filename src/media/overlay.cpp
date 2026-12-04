@@ -851,6 +851,26 @@ void renderOverlay(Overlay& overlay, std::vector<OverlayTile> const& tiles)
         {
             overlay.text(captionX, contentTop + caption + 6, tile.latencyText, caption, {180, 220, 255, 220});
         }
+        if (tile.tallyLost)
+        {
+            // An amber caption at the bottom of the picture area (the top when alarm labels
+            // sit at the bottom), inside the borders: the tally of this input is unknown.
+            static std::string const kTallyLost = "TALLY LOST";
+            int const size = std::max(10, scaled(16, s));
+            int const padX = std::max(4, scaled(6, s));
+            int const height = size + std::max(4, scaled(6, s));
+            int const width = std::min(r.w - 4 * thickness, overlay.textWidth(kTallyLost, size) + 2 * padX);
+            auto const pos = tile.badgePosition;
+            bool const badgesBottom = !tile.badges.empty() &&
+                                      (pos == AlarmLabelPosition::BottomLeft || pos == AlarmLabelPosition::Bottom || pos == AlarmLabelPosition::BottomRight);
+            int const y = badgesBottom ? contentTop + thickness * 2 : contentBottom - thickness * 2 - height;
+            if (width > 2 * padX && y >= contentTop && y + height <= contentBottom)
+            {
+                int const x = centreX - width / 2;
+                overlay.fillRect(x, y, width, height, {240, 170, 30, 235});
+                centredText(overlay, centreX, y + height / 2, kTallyLost, size, {24, 18, 6, 255});
+            }
+        }
         if (!tile.badges.empty())
         {
             int const size = std::max(10, scaled(16, s));

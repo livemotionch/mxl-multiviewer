@@ -42,6 +42,7 @@
 #include "nmos/transport.h"
 #include "nmos/slog.h"
 #include "sdp/json.h"
+#include "nmos/tally_receivers.hpp"
 #endif
 
 namespace mv
@@ -64,9 +65,11 @@ struct NmosNode::Impl
         bool active = false;
     };
     std::vector<SubUpdate> pending;
+    lm::tally::Callback tally;
 #if defined(MV_WITH_NMOS)
     std::thread thread;
     nmos::node_model* model = nullptr;
+    std::unique_ptr<lm::tally::Receivers> tallyReceivers;
 #endif
 
     explicit Impl(Config cfg, RouteFn routeIn)
@@ -85,6 +88,11 @@ NmosNode::NmosNode(Config config, RouteFn route)
 NmosNode::~NmosNode()
 {
     stop();
+}
+
+void NmosNode::setTallyCallback(lm::tally::Callback callback)
+{
+    impl_->tally = std::move(callback);
 }
 
 bool NmosNode::registered() const
@@ -274,9 +282,17 @@ void NmosNode::start()
                         auto& leg = params.at(0);
                         nmos::details::resolve_auto(leg, U("mxl_domain_id"), [] { return web::json::value::string(U("00000000-0000-0000-0000-000000000000")); });
                         nmos::details::resolve_auto(leg, U("mxl_flow_id"), [] { return web::json::value::null(); });
+                        // IS-07 tally receivers (WebSocket): no authorization.
+                        nmos::details::resolve_auto(leg, U("connection_authorization"), [] { return web::json::value::boolean(false); });
                     })
                     .on_set_transportfile([](nmos::resource const&, nmos::resource const&, web::json::value& transportFile) { transportFile = web::json::value::null(); })
-                    .on_connection_activated([this](nmos::resource const&, nmos::resource const& connection) {
+                    .on_connection_activated([this](nmos::resource const& resource, nmos::resource const& connection) {
+                        // IS-07 tally receivers (Livemotion): their own glue subscribes them.
+                        if (impl_->tallyReceivers && impl_->tallyReceivers->activated(resource, connection))
+                        {
+                            logInfo("nmos_tally_activation", {{"receiver", su(resource.id)}});
+                            return;
+                        }
                         auto const id = su(connection.id);
                         int input = 0;
                         bool video = true;
@@ -340,6 +356,15 @@ void NmosNode::start()
                         logInfo("nmos_activation", {{"input", std::to_string(input)}, {"kind", video ? "video" : "audio"}, {"flow", flow}});
                     });
 
+            // IS-07 tally receivers per input (lm-mxl-stack docs/tally-is07.md §4.2.1).
+            impl_->tallyReceivers = std::make_unique<lm::tally::Receivers>(impl_->tally, nodeModel.settings, gate);
+            for (int i = 1; i <= impl_->config.maxInputs; ++i)
+            {
+                impl_->tallyReceivers->add(us(impl_->ids.tallyReceiver(i, true)), i, lm::tally::Kind::Program);
+                impl_->tallyReceivers->add(us(impl_->ids.tallyReceiver(i, false)), i, lm::tally::Kind::Preview);
+            }
+            impl_->tallyReceivers->start();
+
             auto server = nmos::experimental::make_node_server(nodeModel, implementation, logModel, gate);
             server.thread_functions.push_back([this, &nodeModel, nodeLabel] {
                 try
@@ -380,6 +405,8 @@ void NmosNode::start()
                     {
                         receivers.push_back(us(impl_->ids.videoReceiver(i)));
                         receivers.push_back(us(impl_->ids.audioReceiver(i)));
+                        receivers.push_back(us(impl_->ids.tallyReceiver(i, true)));
+                        receivers.push_back(us(impl_->ids.tallyReceiver(i, false)));
                     }
                     auto device = nmos::make_device(us(impl_->ids.device), us(impl_->ids.node), senders, receivers, nodeModel.settings);
                     device.data[U("label")] = value::string(us(impl_->config.nmosLabel.empty() ? std::string("MXL Multiviewer") : impl_->config.nmosLabel + " multiviewer"));
@@ -511,6 +538,17 @@ void NmosNode::start()
                             connection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = web::json::value::null();
                             nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
                         }
+
+                        // Tally (IS-07, boolean over WebSocket): Program and Preview of the Source the input carries.
+                        for (bool const program : {true, false})
+                        {
+                            auto const id = us(impl_->ids.tallyReceiver(i, program));
+                            auto const label = "MV In " + std::to_string(i) + (program ? " Tally Program" : " Tally Preview");
+                            auto const description = std::string("Tally ") + (program ? "Program (right lamp, red)" : "Preview (left lamp, green)") + " of input " +
+                                                     std::to_string(i);
+                            nmos::insert_resource(nodeModel.node_resources, lm::tally::makeReceiver(id, us(impl_->ids.device), label, description, nodeModel.settings));
+                            nmos::insert_resource(nodeModel.connection_resources, lm::tally::makeConnectionReceiver(id, nodeModel.settings));
+                        }
                     }
                     nodeModel.notify();
                     lock.unlock();
@@ -565,6 +603,7 @@ void NmosNode::start()
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
+            impl_->tallyReceivers->stop();
             {
                 auto lock = nodeModel.write_lock();
                 auto const announceable = [](nmos::type const& type) {
@@ -625,6 +664,7 @@ void NmosNode::start()
             impl_->readyCv.notify_all();
             logError("nmos_node_failed", {{"error", ex.what()}});
         }
+        impl_->tallyReceivers.reset();
         impl_->model = nullptr;
     });
 

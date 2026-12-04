@@ -27,6 +27,14 @@ function meters(input) {
 }
 
 const alarmsOf = (input) => Object.keys(ALARM_NAMES).filter((name) => input.alarms?.[name]);
+// tally_state (§7): what the lamps show, and the IS-07 link.
+function tallyOf(input) {
+  const t = input.tally_state || {};
+  if (t.link === "lost") return { text: "tally lost", kind: "warn" };
+  const on = [t.program && "PGM", t.preview && "PVW"].filter(Boolean).join(" + ");
+  return { text: on || "off", kind: t.program ? "bad" : t.preview ? "ok" : "neutral" };
+}
+const PATHS = { is07: "IS-07", tsl: "TSL", api: "API", none: "" };
 const db = (v) => (v > -100 ? v.toFixed(1) : "-inf");
 </script>
 
@@ -51,6 +59,7 @@ const db = (v) => (v > -100 ? v.toFixed(1) : "-inf");
           <th>Audio</th>
           <th>Levels (PPM)</th>
           <th>Alarms</th>
+          <th>Tally</th>
           <th>Receivers video / audio</th>
         </tr>
       </thead>
@@ -83,6 +92,10 @@ const db = (v) => (v > -100 ? v.toFixed(1) : "-inf");
           <td>
             <Pill v-for="name in alarmsOf(input)" :key="name" :text="ALARM_NAMES[name]" :kind="SEVERITY[name]" />
             <span v-if="!alarmsOf(input).length" class="muted">–</span>
+          </td>
+          <td class="nowrap">
+            <Pill :text="tallyOf(input).text" :kind="tallyOf(input).kind" />
+            <div v-if="PATHS[input.tally_state?.path]" class="small muted">{{ PATHS[input.tally_state.path] }}</div>
           </td>
           <td class="small nowrap">
             <code :title="receivers[input.index]?.video">{{ shortId(receivers[input.index]?.video) }}</code>

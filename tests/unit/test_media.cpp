@@ -1215,3 +1215,30 @@ TEST_CASE("background colours convert to limited-range YCbCr")
     auto const blue = toYcbcr10(parseHexColor("#0000ff"));
     CHECK(blue.cb > 900);
 }
+
+TEST_CASE("a lost IS-07 tally link shows an amber TALLY LOST caption and no lamps")
+{
+    // 540 canvas: caption band from y=234; the TALLY LOST caption sits above it, centred.
+    auto const amberish = [](std::uint8_t const* px) { return px[3] > 200 && px[0] > 200 && px[1] > 120 && px[1] < 200 && px[2] < 80; };
+    OverlayTile tile;
+    tile.rect = {0, 0, 480, 270};
+    tile.umd = true;
+    tile.umdText = "CAM";
+    tile.umdFont = 28;
+    tile.tallyBorder = true;
+    tile.tallyLamp = true;
+
+    Overlay ok;
+    ok.resize(960, 540);
+    renderOverlay(ok, {tile});
+    CHECK(countPixels(ok, 160, 190, 320, 234, amberish) == 0);
+
+    tile.tallyLost = true;
+    Overlay lost;
+    lost.resize(960, 540);
+    renderOverlay(lost, {tile});
+    CHECK(countPixels(lost, 160, 190, 320, 234, amberish) > 200);
+    // Not over the middle of the picture, not outside the tile.
+    CHECK(countPixels(lost, 100, 60, 380, 150, inked) == 0);
+    CHECK(countPixels(lost, 480, 0, 960, 540, inked) == 0);
+}

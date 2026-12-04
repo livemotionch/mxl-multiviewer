@@ -5,6 +5,7 @@
 #include <string>
 
 #include "config/config.hpp"
+#include "nmos/tally_link.hpp"
 
 namespace mv
 {
@@ -15,6 +16,10 @@ public:
 
     NmosNode(Config config, RouteFn route);
     ~NmosNode();
+
+    // IS-07 tally receivers (Livemotion): called per input and kind on every change of its
+    // value or link. Set before start().
+    void setTallyCallback(lm::tally::Callback callback);
 
     void start();
     void stop();

@@ -321,7 +321,8 @@ HttpResponse Api::handle(HttpRequest const& request)
             {
                 out << ',';
             }
-            out << "{\"input\":" << i << ",\"video\":\"" << ids.videoReceiver(i) << "\",\"audio\":\"" << ids.audioReceiver(i) << "\"}";
+            out << "{\"input\":" << i << ",\"video\":\"" << ids.videoReceiver(i) << "\",\"audio\":\"" << ids.audioReceiver(i) << "\",\"tally_program\":\""
+                << ids.tallyReceiver(i, true) << "\",\"tally_preview\":\"" << ids.tallyReceiver(i, false) << "\"}";
         }
         out << "]}";
         return jsonResponse(200, out.str());
@@ -340,7 +341,7 @@ HttpResponse Api::handle(HttpRequest const& request)
             auto const& input = inputs[i];
             out << "{\"index\":" << input.index << ",\"video\":" << legJson(input.video) << ",\"audio\":" << legJson(input.audio) << ",\"tally\":" << input.tally
                 << ",\"tsl_text\":" << quote(input.tslText) << ",\"tsl_lh\":" << input.tslLh << ",\"tsl_rh\":" << input.tslRh
-                << ",\"tsl_text_tally\":" << input.tslTextTally << ",\"ppm_dbfs\":[";
+                << ",\"tsl_text_tally\":" << input.tslTextTally << ",\"tally_state\":" << tallyStateJson(input) << ",\"ppm_dbfs\":[";
             numbers(out, input.ppmDbfs);
             out << "],\"hold_dbfs\":[";
             numbers(out, input.holdDbfs);
@@ -591,11 +592,16 @@ HttpResponse Api::handle(HttpRequest const& request)
         {
             return jsonResponse(400, "{\"error\":" + quote(*problem) + "}");
         }
+        // Inputs whose IS-07 tally receivers are activated ignore it (listed in `ignored`).
+        std::string ignored;
         for (auto const& entry : colours)
         {
-            runtime_.setTallyColours(entry.input, entry.lh, entry.rh, entry.text);
+            if (!runtime_.setTallyColours(entry.input, entry.lh, entry.rh, entry.text))
+            {
+                ignored += (ignored.empty() ? "" : ",") + std::to_string(entry.input);
+            }
         }
-        return jsonResponse(200, "{\"ok\":true,\"inputs\":" + std::to_string(colours.size()) + "}");
+        return jsonResponse(200, "{\"ok\":true,\"inputs\":" + std::to_string(colours.size()) + ",\"ignored\":[" + ignored + "]}");
     }
     if (path == "/api/v1/images" && request.method == "GET" && images_ != nullptr)
     {

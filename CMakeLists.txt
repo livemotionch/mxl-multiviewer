@@ -56,6 +56,7 @@ add_library(mv-core STATIC
     src/layout/migrate.cpp
     src/layout/geometry.cpp
     src/nmos/ids.cpp
+    src/nmos/tally_link.cpp
     src/control/tsl.cpp
     src/ops/metrics.cpp
     src/ops/httpserver.cpp
@@ -108,6 +109,7 @@ if(MV_BUILD_TESTS)
         tests/unit/test_preview.cpp
         tests/unit/test_compose.cpp
         tests/unit/test_feed.cpp
+        tests/unit/test_tally.cpp
     )
     target_include_directories(unit-tests PRIVATE src third_party)
     target_link_libraries(unit-tests PRIVATE mv-core)
@@ -207,7 +209,8 @@ if(mxl_FOUND)
         set(CMAKE_CXX_STANDARD 20)
         target_compile_definitions(mxl-multiviewer PRIVATE MV_WITH_NMOS=1)
         target_link_libraries(mxl-multiviewer PRIVATE nmos-cpp::nmos-cpp)
-        set_source_files_properties(src/nmos/node.cpp PROPERTIES
+        target_sources(mxl-multiviewer PRIVATE src/nmos/tally_receivers.cpp)
+        set_source_files_properties(src/nmos/node.cpp src/nmos/tally_receivers.cpp PROPERTIES
             CXX_STANDARD 17
             CXX_STANDARD_REQUIRED ON
             COMPILE_OPTIONS "-w")

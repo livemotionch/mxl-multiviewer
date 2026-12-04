@@ -70,7 +70,22 @@ struct InputView
     int tslLh = 0;
     int tslRh = 0;
     int tslTextTally = 0;
+    // Livemotion: the tally the lamps show, by where it comes from (§7): IS-07 receivers
+    // while either is activated (TSL and PUT /api/v1/tally are then ignored for the input),
+    // else TSL or PUT. `tallyLink` is the IS-07 link: "ok", "lost" (lamps off, TALLY LOST)
+    // or "none" (not activated). `tallyPath`: "is07", "tsl", "api" or "none".
+    bool tallyProgram = false;
+    bool tallyPreview = false;
+    std::string tallyLink = "none";
+    std::string tallyPath = "none";
+    // Per IS-07 receiver (0 Program, 1 Preview): activated, value, link lost.
+    std::array<bool, 2> is07Active{};
+    std::array<bool, 2> is07Value{};
+    std::array<bool, 2> is07Lost{};
 };
+
+// `"tally_state": {...}` of an input (§8.2).
+std::string tallyStateJson(InputView const& view);
 
 struct OutputView
 {
@@ -103,7 +118,12 @@ public:
     // the audio reader owns `audio`, the meters, and the silence and clip alarms.
     void setInputVideo(InputView const& view);
     void setInputAudio(InputView const& view);
+    // TSL: the label text always; the colours unless IS-07 drives the input.
     void setTally(int input, TallyUpdate const& update);
+    // One IS-07 tally receiver of an input changed (value or link; `active` false: it was
+    // deactivated). Program is the right lamp red, Preview the left lamp green; lost or
+    // deactivated is off.
+    void setIs07Tally(int input, bool program, bool active, bool value, bool lost);
     void addLate(int input);
     void setOutput(OutputView view);
     void setPreview(int head, std::string jpeg);
@@ -125,7 +145,8 @@ public:
     void setHeadOverlay(int index, std::string overlay);
     void setFeedClients(int index, int clients);
     // Only the colours of the TSL state (§7, PUT /api/v1/tally): the label text stays.
-    void setTallyColours(int input, int lh, int rh, int text);
+    // False (nothing changes) while IS-07 drives the input.
+    bool setTallyColours(int input, int lh, int rh, int text);
     [[nodiscard]] std::string headLayout(int index) const;
     [[nodiscard]] VideoFormat headFormat(int index) const;
     [[nodiscard]] int headAudioFollow(int index) const;
