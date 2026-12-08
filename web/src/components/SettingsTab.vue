@@ -30,6 +30,7 @@ const DESCRIPTIONS = {
   MV_STATE_DIR: "Folder for config.json, layouts.json and routes.json.",
   MXL_CLEANUP_ON_EXIT: "Remove the output domain when the process stops.",
   MV_BACKEND: "Compositor: auto, cuda or cpu.",
+  MV_GPU_FLOWS: "GPU copies of flows (libmxl-gpu, CUDA backend): auto reads inputs from their GPU copy and publishes each output as one; off never uses them.",
   MV_MAX_INPUTS: "Number of inputs (1–32).",
   MV_OUTPUTS: "Number of output heads (1–4).",
   MV_OUTPUT_FORMAT: "Raster and rate of output 1, e.g. 1920x1080p50.",

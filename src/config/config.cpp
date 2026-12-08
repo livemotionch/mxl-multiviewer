@@ -351,6 +351,7 @@ std::vector<SettingDef> const& settingSchema()
         {"MV_STATE_DIR", "/config", true},
         {"MXL_CLEANUP_ON_EXIT", "false", true},
         {"MV_BACKEND", "auto", true},
+        {"MV_GPU_FLOWS", "auto", true},
         {"MV_MAX_INPUTS", "16", true},
         {"MV_OUTPUTS", "1", true},
         {"MV_OUTPUT_FORMAT", "1920x1080p50", false},
@@ -664,6 +665,8 @@ Config loadConfig(std::map<std::string, std::string> const& env, std::map<std::s
     cfg.cleanupOnExit = requireBool("MXL_CLEANUP_ON_EXIT", raw("MXL_CLEANUP_ON_EXIT"));
     cfg.backend = lower(raw("MV_BACKEND"));
     requireEnum("MV_BACKEND", cfg.backend, {"auto", "cuda", "cpu"});
+    cfg.gpuFlows = lower(raw("MV_GPU_FLOWS"));
+    requireEnum("MV_GPU_FLOWS", cfg.gpuFlows, {"auto", "off"});
     cfg.maxInputs = requireInt("MV_MAX_INPUTS", raw("MV_MAX_INPUTS"), 1, 32);
     cfg.outputs = requireInt("MV_OUTPUTS", raw("MV_OUTPUTS"), 1, 4);
     cfg.outputFormat = parseVideoFormat(raw("MV_OUTPUT_FORMAT"));

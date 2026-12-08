@@ -7,6 +7,7 @@
 #include "layout/geometry.hpp"
 #include "media/cuda_compose.hpp"
 #include "media/feed.hpp"
+#include "mxlio/gpu_flows.hpp"
 #include "media/flowtext.hpp"
 #include "media/interlace.hpp"
 #include "media/compose.hpp"
@@ -57,6 +58,39 @@ namespace
 {
 // How long an input waits for its next grain before it republishes its state.
 constexpr std::uint64_t kGrainWaitNs = 50'000'000;
+// MV_GPU_FLOWS: how long an input waits for a grain it has read from the host flow to be in the
+// flow's GPU copy: half a grain, 4-10 ms. The agent uploads a grain as the writer commits it (about
+// 0.2-0.8 ms at 1080p), but writers on the same clock commit together and the agent's uploads of
+// them queue (7 × 1080p50: up to about 6 ms on a PCIe 4.0 x8 card). A head shows a grain at the
+// earliest MV_INPUT_OFFSET_GRAINS later, so the wait never delays the picture.
+constexpr std::uint64_t kGpuCopyWaitMinNs = 4'000'000;
+constexpr std::uint64_t kGpuCopyWaitMaxNs = 10'000'000;
+// MV_GPU_FLOWS: slots of a head's GPU copy, and how long a head waits before it tries again to
+// become the writer of its copy after that failed.
+constexpr std::uint32_t kGpuCopySlots = 8;
+constexpr std::uint64_t kGpuCopyRetryNs = 30'000'000'000;
+
+char const* gpuCopyReason(GpuFlowInput::Result result)
+{
+    switch (result)
+    {
+    case GpuFlowInput::Result::Copied:
+        return "copied";
+    case GpuFlowInput::Result::NotReady:
+        return "not_ready";
+    case GpuFlowInput::Result::TooLate:
+        return "too_late";
+    case GpuFlowInput::Result::Timeout:
+        return "timeout";
+    case GpuFlowInput::Result::Stale:
+        return "stale";
+    case GpuFlowInput::Result::Mismatch:
+        return "mismatch";
+    case GpuFlowInput::Result::Failed:
+        break;
+    }
+    return "failed";
+}
 
 struct Route
 {
@@ -136,6 +170,10 @@ struct Snap
     std::string label;
     std::uint64_t grainsRead = 0;
     std::uint64_t resyncs = 0;
+    // MV_GPU_FLOWS (CUDA backend): the GPU copy's state and where the device frames came from.
+    std::string gpuCopy = "off";
+    std::uint64_t gpuCopyFrames = 0;
+    std::uint64_t hostFrames = 0;
     bool alarmNoSignal = false;
     bool alarmBlack = false;
     bool alarmFreeze = false;
@@ -293,6 +331,9 @@ struct Engine::Impl
     Frame422 background;
     // Input threads read it per grain; a head turns it off when CUDA keeps failing.
     std::atomic<bool> useCuda{false};
+    // MV_GPU_FLOWS=auto on the CUDA backend with libmxl-gpu built in (set by start()). Inputs and
+    // heads use GPU copies only while useCuda is also still set.
+    bool gpuFlows = false;
     // Per head, the overlay thread's latest finished drawing (straight RGBA).
     struct OverlayFrame
     {
@@ -782,6 +823,10 @@ struct Engine::Impl
         // MV_CUDA_ALARM_VERIFY=1: CPU alarm numbers by grain index, to compare with the device's.
         bool const verifyGpuAlarms = std::getenv("MV_CUDA_ALARM_VERIFY") != nullptr && std::string(std::getenv("MV_CUDA_ALARM_VERIFY")) == "1";
         std::map<std::uint64_t, V210Scan> verifyRefs;
+        // MV_GPU_FLOWS: the routed flow's GPU copy, asked for while a head shows this input
+        // (CUDA backend, progressive). Its imports so far, for gpu_copy_imports_total.
+        GpuFlowInput gpuCopy;
+        std::uint64_t gpuImports = 0;
         std::string prevState;
         std::uint64_t const holdNs = static_cast<std::uint64_t>(config.holdMs) * 1000000ull;
         auto const bump = [&](std::shared_ptr<Snap> const& snap, char const* name, AlarmIndex index, Debounce& debounce, bool raw, bool& flag) {
@@ -893,6 +938,9 @@ struct Engine::Impl
             view.video.label = registered.empty() ? snap->label : registered;
             view.video.grains = snap->grainsRead;
             view.video.resyncs = snap->resyncs;
+            view.video.gpuCopy = snap->gpuCopy;
+            view.video.gpuCopyFrames = snap->gpuCopyFrames;
+            view.video.hostFrames = snap->hostFrames;
             if (!snap->grains.empty())
             {
                 auto const& grain = snap->grains.back();
@@ -936,6 +984,8 @@ struct Engine::Impl
                 next->videoReason.clear();
                 next->grains.clear();
                 next->label.clear();
+                gpuCopy.drop();
+                next->gpuCopy = gpuCopy.state();
                 grainsKey.clear();
                 alarms.picture.reset();
                 if (video != nullptr)
@@ -1167,11 +1217,46 @@ struct Engine::Impl
             V210Scan scan;
             bool scanned = false;
             bool gpuAlarms = false; // the black and freeze numbers come from the device (1.4.2)
+            // MV_GPU_FLOWS: the flow's GPU copy is asked for only while a head shows this input
+            // (progressive flows; an interlaced input keeps the host path).
+            bool const gpuCopyWanted = gpuFlows && useCuda.load() && !layout.fields && inputShown(input);
+            if (gpuCopyWanted)
+            {
+                gpuCopy.want(domain->path, route.flowId);
+            }
+            else if (gpuCopy.wanted())
+            {
+                gpuCopy.drop();
+            }
+            next->gpuCopy = gpuCopy.state();
             if (useCuda.load())
             {
                 // Straight from the MXL grain to the GPU; the CPU neither copies nor unpacks it.
                 int const keyRow = static_cast<int>(alpha10RowBytes(width));
-                if (layout.fields)
+                if (gpuCopyWanted && gpuCopy.wanted())
+                {
+                    // The grain is already on this GPU: a device copy of the slot, checked once it has
+                    // completed. Anything else (no copy yet, a lapped or re-filled slot) reads the
+                    // host grain below exactly as without GPU copies.
+                    std::uint64_t const grainNs = mxlIndexToTimestamp(&grainRate, grain.index + 1) - mxlIndexToTimestamp(&grainRate, grain.index);
+                    auto const result = gpuCopy.frame(grain.index, grain.grainSize, rowBytes, layout.fillBytes, alphaKey != nullptr ? keyRow : 0, width,
+                        height, std::clamp<std::uint64_t>(grainNs / 2, kGpuCopyWaitMinNs, kGpuCopyWaitMaxNs), saved.gpu);
+                    if (result != GpuFlowInput::Result::Copied)
+                    {
+                        metrics.inc("gpu_copy_fallbacks_total", {{"input", std::to_string(input)}, {"reason", gpuCopyReason(result)}});
+                    }
+                    if (gpuCopy.imports() != gpuImports)
+                    {
+                        metrics.inc("gpu_copy_imports_total", {{"input", std::to_string(input)}}, static_cast<double>(gpuCopy.imports() - gpuImports));
+                        gpuImports = gpuCopy.imports();
+                    }
+                }
+                bool const fromGpuCopy = saved.gpu != nullptr;
+                if (fromGpuCopy)
+                {
+                    // Taken from the GPU copy: no upload.
+                }
+                else if (layout.fields)
                 {
                     CudaField topField{top, alphaKey != nullptr ? top + layout.fillBytes : nullptr};
                     CudaField bottomField{bottom, alphaKey != nullptr ? bottom + layout.fillBytes : nullptr};
@@ -1181,6 +1266,12 @@ struct Engine::Impl
                 {
                     saved.gpu = cudaUploadFrame(payload, rowBytes, alphaKey, keyRow, width, height);
                 }
+                if (saved.gpu != nullptr && gpuFlows)
+                {
+                    ++(fromGpuCopy ? next->gpuCopyFrames : next->hostFrames);
+                    metrics.inc("input_frames_total", {{"input", std::to_string(input)}, {"source", fromGpuCopy ? "gpu_copy" : "host"}});
+                }
+                next->gpuCopy = gpuCopy.state();
                 // The alarms read the grain on the GPU too: on the CPU they were two more passes
                 // over every grain, most of a reader thread's CPU (platform: 36-42 % of a core per
                 // 1080p50 input). The result comes back one grain later, without waiting.
@@ -1987,7 +2078,34 @@ struct Engine::Impl
         std::string audioFlow = makeNmosIds(config.nmosSeed).audioFlow(head, runtime.headAudioChannels(head));
         mxlFlowWriter videoWriter = nullptr;
         mxlFlowWriter audioWriter = nullptr;
+        // MV_GPU_FLOWS: the head's video flow as a GPU copy (written natively: this head composes
+        // on the GPU), opened with the video writer; after a failure tried again every 30 s.
+        GpuFlowOutput gpuOut;
+        std::string gpuOutError;
+        std::uint64_t gpuOutRetryAt = 0;
+        auto openGpuCopy = [&](std::uint64_t lockTimeoutNs) {
+            gpuOut.close();
+            if (!gpuFlows || !useCuda.load() || videoWriter == nullptr)
+            {
+                return;
+            }
+            std::string error;
+            auto const grainSize = static_cast<std::uint64_t>(v210RowBytes(format.width)) * static_cast<std::uint64_t>(format.height);
+            if (gpuOut.open(config.outputDomainDir, videoFlow, grainSize, kGpuCopySlots, lockTimeoutNs, error))
+            {
+                logInfo("gpu_copy_publishing", {{"head", std::to_string(head)}, {"flow", videoFlow}, {"slots", std::to_string(kGpuCopySlots)}});
+                gpuOutError.clear();
+                return;
+            }
+            if (error != gpuOutError)
+            {
+                logError("gpu_copy_open_failed", {{"head", std::to_string(head)}, {"flow", videoFlow}, {"error", error}});
+            }
+            gpuOutError = error;
+            gpuOutRetryAt = mxlGetTime() + kGpuCopyRetryNs;
+        };
         auto openWriters = [&] {
+            gpuOut.close();
             if (videoWriter != nullptr)
             {
                 // CUDA locks the writer's grain memory; unlock it before the writer unmaps it.
@@ -2022,6 +2140,7 @@ struct Engine::Impl
             {
                 onFlow(head, videoFlow, audioWriter != nullptr ? audioFlow : std::string{}, format);
             }
+            openGpuCopy(1'000'000'000ull);
         };
         openWriters();
         std::string layoutToken = runtime.headLayout(head);
@@ -2297,12 +2416,30 @@ struct Engine::Impl
                 desc.v210Out = out;
                 desc.v210RowBytes = static_cast<int>(v210RowBytes(format.width));
                 desc.v210OutIsGrain = grainOpen;
+                // MV_GPU_FLOWS: every committed grain also goes to its slot of the head's GPU copy.
+                if (gpuFlows && !gpuOut.isOpen() && gpuOutRetryAt != 0 && mxlGetTime() >= gpuOutRetryAt)
+                {
+                    openGpuCopy(200'000'000ull);
+                }
+                std::uint8_t* gpuSlot = nullptr;
+                if (gpuOut.isOpen() && grainOpen && outGrain.grainSize == gpuOut.grainSize())
+                {
+                    gpuSlot = gpuOut.begin(index);
+                }
+                desc.deviceOut = gpuSlot;
                 CudaComposeTiming timing;
                 desc.timing = &timing;
                 cudaFrame = cudaComposeFrame(desc) == CudaComposeStatus::Ok;
                 if (cudaFrame)
                 {
                     cudaFailures = 0;
+                    // Compose has completed on the GPU (it synchronises): the slot is written.
+                    if (gpuSlot != nullptr && gpuOut.commit(index))
+                    {
+                        ++view.gpuCopyGrains;
+                        metrics.inc("output_gpu_copy_grains_total", {{"head", std::to_string(head)}});
+                        metrics.observe("compose_gpu_seconds", {{"head", std::to_string(head)}, {"stage", "publish"}}, timing.publish / 1000.0);
+                    }
                     std::pair<char const*, float> const stages[] = {{"background", timing.background}, {"tiles", timing.tiles}, {"overlay", timing.overlay},
                         {"pack", timing.pack}, {"download", timing.download}};
                     for (auto const& [stage, ms] : stages)
@@ -2511,6 +2648,13 @@ struct Engine::Impl
                     mxlFlowWriterCommitSamples(audioWriter);
                 }
             }
+            if (gpuOut.isOpen() && !useCuda.load())
+            {
+                // CUDA was turned off (25 failed frames): readers of the copy fall back to the host flow.
+                gpuOut.close();
+                gpuOutRetryAt = 0;
+            }
+            view.gpuCopy = gpuOut.isOpen() ? "publishing" : (gpuFlows && !gpuOutError.empty() ? "failed" : "off");
             auto const elapsed = std::chrono::steady_clock::now() - started;
             view.backend = cudaFrame ? "cuda" : "cpu";
             view.composeMs = std::chrono::duration<double, std::milli>(elapsed).count();
@@ -2882,6 +3026,14 @@ void Engine::start()
         throw std::runtime_error("MV_BACKEND=cuda but no CUDA device is visible");
     }
     impl_->runtime.setGpu(cudaSupportCompiled(), cudaDeviceCount());
+    // Livemotion 1.5.1-lm.3: GPU copies of flows only on the CUDA backend with libmxl-gpu built in.
+    impl_->gpuFlows = impl_->config.gpuFlows == "auto" && impl_->useCuda.load() && gpuFlowsCompiled();
+    impl_->runtime.setGpuFlows(impl_->gpuFlows);
+    logInfo("gpu_flows", {{"mode", impl_->config.gpuFlows}, {"active", impl_->gpuFlows ? "true" : "false"},
+                             {"reason", impl_->gpuFlows                    ? "cuda backend, libmxl-gpu"
+                                        : impl_->config.gpuFlows == "off" ? "MV_GPU_FLOWS=off"
+                                        : !impl_->useCuda.load()          ? "cpu backend"
+                                                                          : "built without libmxl-gpu"}});
     impl_->metrics.set("info", {{"version", MV_VERSION}, {"mxl_revision", MV_MXL_REVISION}, {"backend", impl_->useCuda ? "cuda" : "cpu"}}, 1);
     impl_->metrics.set("gpu_memory_bytes", {}, 0);
     sampleGpuMemory();

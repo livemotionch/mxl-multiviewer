@@ -218,6 +218,18 @@ void RuntimeModel::setGpu(bool compiled, int devices)
     cudaDevices_ = devices;
 }
 
+void RuntimeModel::setGpuFlows(bool active)
+{
+    std::lock_guard lock{mutex_};
+    gpuFlowsActive_ = active;
+}
+
+bool RuntimeModel::gpuFlowsActive() const
+{
+    std::lock_guard lock{mutex_};
+    return gpuFlowsActive_;
+}
+
 void RuntimeModel::touch()
 {
     std::lock_guard lock{mutex_};

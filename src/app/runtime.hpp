@@ -32,6 +32,13 @@ struct LegView
     std::uint64_t late = 0;
     std::uint64_t resyncs = 0;
     double latencyMs = 0;
+    // Livemotion 1.5.1-lm.3 (MV_GPU_FLOWS, video only): the flow's GPU copy, "off" (not asked
+    // for), "reading" (the last grain came from it) or "waiting" (asked for, the last grain came
+    // from the host); device frames taken from it
+    // and uploaded from the host grain instead (CUDA backend).
+    std::string gpuCopy = "off";
+    std::uint64_t gpuCopyFrames = 0;
+    std::uint64_t hostFrames = 0;
 };
 
 // Index into InputView::alarmSinceMs, in the order of the alarm names (§6.3).
@@ -107,6 +114,10 @@ struct OutputView
     std::string overlay = "burned";
     // Feed clients of this head (/api/v1/outputs/{h}/feed).
     int feedClients = 0;
+    // Livemotion 1.5.1-lm.3 (MV_GPU_FLOWS): the head's video as a GPU copy, "off", "publishing" or
+    // "failed" (could not become its writer; retried), and the grains published there.
+    std::string gpuCopy = "off";
+    std::uint64_t gpuCopyGrains = 0;
 };
 
 class RuntimeModel
@@ -129,6 +140,8 @@ public:
     void setPreview(int head, std::string jpeg);
     void setNmosUp(bool up);
     void setGpu(bool compiled, int devices);
+    // MV_GPU_FLOWS: whether GPU copies of flows are used (auto, CUDA backend, libmxl-gpu built in).
+    void setGpuFlows(bool active);
     void touch();
 
     [[nodiscard]] std::vector<InputView> inputs() const;
@@ -138,6 +151,7 @@ public:
     [[nodiscard]] bool nmosUp() const;
     [[nodiscard]] bool cudaCompiled() const;
     [[nodiscard]] int cudaDevices() const;
+    [[nodiscard]] bool gpuFlowsActive() const;
     [[nodiscard]] std::uint64_t heartbeatNs() const;
     void setHeadLayout(int index, std::string layout);
     void setHeadFormat(int index, VideoFormat format);
@@ -163,6 +177,7 @@ private:
     bool nmosUp_ = false;
     bool cudaCompiled_ = false;
     int cudaDevices_ = 0;
+    bool gpuFlowsActive_ = false;
     std::uint64_t heartbeatNs_ = 0;
 };
 } // namespace mv

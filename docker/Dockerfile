@@ -62,12 +62,21 @@ RUN git init /opt/nmos-cpp \
     && git -C /opt/nmos-cpp fetch --depth 1 origin "${NMOS_CPP_REF}" \
     && git -C /opt/nmos-cpp checkout FETCH_HEAD
 
+# Livemotion: libmxl-gpu (GPU copies of MXL flows, MV_GPU_FLOWS). No link dependencies of its own:
+# it loads libmxl and libcuda at run time.
+ARG MXL_GPU_REF=v0.1.0
+RUN git clone --depth 1 --branch "${MXL_GPU_REF}" https://github.com/livemotionch/mxl-gpu.git /tmp/mxl-gpu \
+    && cmake -S /tmp/mxl-gpu -B /tmp/mxl-gpu/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DMXL_GPU_BUILD_AGENT=OFF -DMXL_GPU_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/opt/mxl-gpu \
+    && cmake --build /tmp/mxl-gpu/build \
+    && cmake --install /tmp/mxl-gpu/build
+
 COPY . /src
 COPY --from=webui /web/dist /src/web/dist
 # UNIT_TESTS=0 skips the unit tests (Livemotion's image builds: build and a smoke test only).
 ARG UNIT_TESTS=1
 RUN cmake -S /src -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_PREFIX_PATH="/opt/mxl;/tmp/mxl/build/vcpkg_installed/x64-linux" \
+        -DCMAKE_PREFIX_PATH="/opt/mxl;/opt/mxl-gpu;/tmp/mxl/build/vcpkg_installed/x64-linux" \
         -DMV_WITH_NMOS=ON -DNMOS_CPP_DIR=/opt/nmos-cpp/Development \
     && cmake --build /src/build -j"$(nproc)" \
     && if [ "${UNIT_TESTS}" = 1 ]; then /src/build/unit-tests; fi
@@ -83,9 +92,12 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/mxl/lib/ /usr/local/lib/
 COPY --from=build /tmp/mxl/build/vcpkg_installed/x64-linux/lib/ /usr/local/lib/
+# The library under its SONAME only (it loads libmxl and libcuda at run time).
+COPY --from=build /opt/mxl-gpu/lib/libmxl-gpu.so.0 /usr/local/lib/libmxl-gpu.so.0
 COPY --from=build /src/build/mxl-multiviewer /usr/local/bin/mxl-multiviewer
 COPY --from=build /src/build/mxl-mv-writer /usr/local/bin/mxl-mv-writer
 COPY --from=build /src/build/mxl-mv-sample /usr/local/bin/mxl-mv-sample
+COPY --from=build /src/build/mxl-mv-compare /usr/local/bin/mxl-mv-compare
 COPY --from=build /src/build/mxl-mv-cuda-alarm-check /usr/local/bin/mxl-mv-cuda-alarm-check
 COPY tests/integration/fake_registry.py /usr/local/share/mxl-multiviewer/fake_registry.py
 COPY --from=mediamtx /mediamtx /usr/local/bin/mediamtx

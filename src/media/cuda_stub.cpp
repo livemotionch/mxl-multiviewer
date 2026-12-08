@@ -54,6 +54,16 @@ bool cudaAlarmTake(CudaAlarmScan&)
     return false;
 }
 
+std::shared_ptr<CudaFrame const> cudaCopyFrame(std::uint8_t const*, int, std::uint8_t const*, int, int, int)
+{
+    return nullptr;
+}
+
+bool cudaDeviceUuid(std::uint8_t*)
+{
+    return false;
+}
+
 void cudaReleaseHostMemory()
 {
 }

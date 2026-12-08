@@ -936,6 +936,9 @@ struct Uploader
     int alarmCount[2] = {};
     std::uint64_t alarmTag[2] = {};
     int alarmNext = 0;
+    // MV_GPU_FLOWS: cudaCopyFrame waits for its copy on this event, which blocks the thread instead
+    // of spinning (the reader thread waits for the device every grain).
+    cudaEvent_t copied = nullptr;
 
     bool open()
     {
@@ -987,8 +990,9 @@ struct Session
     Mem outPin;
     Slot slot[2];
     bool used[2] = {};
-    // Stage boundaries for CudaComposeTiming: start, background, tiles, overlay, pack, download.
-    cudaEvent_t mark[6] = {};
+    // Stage boundaries for CudaComposeTiming: start, background, tiles, overlay, pack, download,
+    // and (1.5.1-lm.3) the end of the copy into the head's GPU copy slot.
+    cudaEvent_t mark[7] = {};
     // The canvas of the last composed frame stays on the device for the WebRTC preview tile.
     int lastWidth = 0;
     int lastHeight = 0;
@@ -1350,6 +1354,13 @@ CudaComposeStatus cudaComposeFrame(CudaComposeDesc const& desc)
         return CudaComposeStatus::Failed;
     }
     cudaEventRecord(gpu.mark[4], gpu.compute);
+    // MV_GPU_FLOWS: the head's GPU copy gets the same packed frame on the device, before the
+    // download; the caller commits the slot once this returns Ok (everything has completed).
+    if (desc.deviceOut != nullptr && cudaMemcpyAsync(desc.deviceOut, deviceV210, outBytes, cudaMemcpyDeviceToDevice, gpu.compute) != cudaSuccess)
+    {
+        return CudaComposeStatus::Failed;
+    }
+    cudaEventRecord(gpu.mark[6], gpu.compute);
     if (cudaEventRecord(gpu.computed[0], gpu.compute) != cudaSuccess || cudaStreamWaitEvent(gpu.copy, gpu.computed[0], 0) != cudaSuccess)
     {
         return CudaComposeStatus::Failed;
@@ -1373,7 +1384,8 @@ CudaComposeStatus cudaComposeFrame(CudaComposeDesc const& desc)
         cudaEventElapsedTime(&desc.timing->tiles, gpu.mark[1], gpu.mark[2]);
         cudaEventElapsedTime(&desc.timing->overlay, gpu.mark[2], gpu.mark[3]);
         cudaEventElapsedTime(&desc.timing->pack, gpu.mark[3], gpu.mark[4]);
-        cudaEventElapsedTime(&desc.timing->download, gpu.mark[4], gpu.mark[5]);
+        cudaEventElapsedTime(&desc.timing->publish, gpu.mark[4], gpu.mark[6]);
+        cudaEventElapsedTime(&desc.timing->download, gpu.mark[6], gpu.mark[5]);
     }
     gpu.lastWidth = desc.width;
     gpu.lastHeight = desc.height;
@@ -1655,6 +1667,80 @@ std::shared_ptr<CudaOverlay const> cudaUploadOverlay(std::shared_ptr<CudaOverlay
     ok = cudaEventRecord(overlay->ready, up.stream) == cudaSuccess && ok;
     ok = cudaStreamSynchronize(up.stream) == cudaSuccess && ok;
     return ok ? overlay : nullptr;
+}
+
+std::shared_ptr<CudaFrame const> cudaCopyFrame(std::uint8_t const* v210Device, int v210RowBytes, std::uint8_t const* alpha10Device, int alphaRowBytes, int width,
+    int height)
+{
+    if (v210Device == nullptr || width < 2 || (width & 1) != 0 || height < 1 || v210RowBytes < 16 || !cudaRuntimeAvailable())
+    {
+        return nullptr;
+    }
+    auto& up = uploader();
+    if (!up.open())
+    {
+        return nullptr;
+    }
+    bool const alpha = alpha10Device != nullptr && alphaRowBytes > 0;
+    auto frame = framePool().acquire(width, height, alpha, up.stream);
+    if (frame == nullptr || v210RowBytes != frame->v210RowBytes || (alpha && alphaRowBytes != frame->alphaRowBytes))
+    {
+        return nullptr;
+    }
+    std::size_t const bytes = static_cast<std::size_t>(v210RowBytes) * static_cast<std::size_t>(height);
+    bool ok = cudaMemcpyAsync(frame->v210, v210Device, bytes, cudaMemcpyDeviceToDevice, up.stream) == cudaSuccess;
+    if (ok && alpha)
+    {
+        std::size_t const keyBytes = static_cast<std::size_t>(alphaRowBytes) * static_cast<std::size_t>(height);
+        ok = cudaMemcpyAsync(frame->alpha10, alpha10Device, keyBytes, cudaMemcpyDeviceToDevice, up.stream) == cudaSuccess;
+    }
+    // Record even on failure: the pool waits on this event before it reuses the frame. The copy
+    // must have completed before the caller checks the slot (and before the slot can be reused).
+    ok = cudaEventRecord(frame->ready, up.stream) == cudaSuccess && ok;
+    if (up.copied == nullptr && cudaEventCreateWithFlags(&up.copied, cudaEventBlockingSync | cudaEventDisableTiming) != cudaSuccess)
+    {
+        up.copied = nullptr;
+    }
+    cudaEvent_t const done = up.copied != nullptr ? up.copied : frame->ready;
+    ok = (done == frame->ready || cudaEventRecord(done, up.stream) == cudaSuccess) && ok;
+    ok = cudaEventSynchronize(done) == cudaSuccess && ok;
+    if (!ok)
+    {
+        cudaGetLastError();
+        return nullptr;
+    }
+    return frame;
+}
+
+bool cudaDeviceUuid(std::uint8_t uuid[16])
+{
+    // cudaFree(nullptr) makes the runtime's primary context current on this thread: libmxl-gpu's
+    // helpers then import and allocate in the compositor's context.
+    if (uuid == nullptr || !cudaRuntimeAvailable() || cudaSetDevice(0) != cudaSuccess || cudaFree(nullptr) != cudaSuccess)
+    {
+        cudaGetLastError();
+        return false;
+    }
+    // cudaGetDeviceProperties queries every attribute: once per process.
+    struct Known
+    {
+        bool ok = false;
+        cudaUUID_t uuid{};
+    };
+    static Known const known = [] {
+        Known k;
+        cudaDeviceProp prop{};
+        k.ok = cudaGetDeviceProperties(&prop, 0) == cudaSuccess;
+        cudaGetLastError();
+        k.uuid = prop.uuid;
+        return k;
+    }();
+    if (!known.ok)
+    {
+        return false;
+    }
+    std::memcpy(uuid, known.uuid.bytes, 16);
+    return true;
 }
 
 void cudaReleaseHostMemory()

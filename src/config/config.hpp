@@ -50,6 +50,10 @@ struct Config
     std::string stateDir = "/config";
     bool cleanupOnExit = false;
     std::string backend = "auto";
+    // Livemotion 1.5.1-lm.3: GPU copies of MXL flows (libmxl-gpu) on the CUDA backend: "auto" reads
+    // inputs from their GPU copy when there is one and publishes each head's video as one; "off"
+    // never touches them.
+    std::string gpuFlows = "auto";
     int maxInputs = 16;
     int outputs = 1;
     VideoFormat outputFormat;

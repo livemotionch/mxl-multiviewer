@@ -180,6 +180,17 @@ if(mxl_FOUND)
     endif()
     target_link_libraries(mxl-multiviewer PRIVATE mv-core mxl::mxl PkgConfig::AV)
     target_compile_options(mxl-multiviewer PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    # Livemotion 1.5.1-lm.3 (MV_GPU_FLOWS): GPU copies of MXL flows with libmxl-gpu
+    # (github.com/livemotionch/mxl-gpu), on the CUDA backend. It links neither libmxl nor libcuda.
+    target_sources(mxl-multiviewer PRIVATE src/mxlio/gpu_flows.cpp)
+    find_package(mxl-gpu CONFIG QUIET)
+    if(MV_CUDA_LANGUAGE AND mxl-gpu_FOUND)
+        message(STATUS "mxl-multiviewer: GPU copies of flows with libmxl-gpu ${mxl-gpu_VERSION}")
+        target_link_libraries(mxl-multiviewer PRIVATE mxl-gpu::mxl-gpu)
+        target_compile_definitions(mxl-multiviewer PRIVATE MV_WITH_MXL_GPU=1)
+    else()
+        message(STATUS "mxl-multiviewer: no GPU copies of flows (needs CUDA and libmxl-gpu)")
+    endif()
     if(MV_CUDA_LANGUAGE)
         target_sources(mxl-multiviewer PRIVATE src/media/cuda_compose.cu)
         # GPU alarm numbers against the CPU's (1.4.2); exit 77 without a GPU.
@@ -221,6 +232,9 @@ if(mxl_FOUND)
     # Lab: one grain of a flow to a file (tests/perf/compare.py).
     add_executable(mxl-mv-grab tests/tools/grab_grain.cpp)
     target_link_libraries(mxl-mv-grab PRIVATE mxl::mxl)
+    # Livemotion 1.5.1-lm.3: two flows grain by grain (tests/integration/gpu_flows.sh).
+    add_executable(mxl-mv-compare tests/tools/compare_flows.cpp)
+    target_link_libraries(mxl-mv-compare PRIVATE mxl::mxl)
     add_executable(mxl-mv-sample tests/tools/sample_flow.cpp)
     target_link_libraries(mxl-mv-sample PRIVATE mxl::mxl)
     target_compile_features(mxl-mv-sample PRIVATE cxx_std_20)

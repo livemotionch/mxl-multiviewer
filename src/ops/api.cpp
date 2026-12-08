@@ -38,7 +38,8 @@ std::string legJson(LegView const& leg)
         << ",\"sender_id\":" << (leg.senderId.empty() ? "null" : quote(leg.senderId)) << ",\"label\":" << quote(leg.label) << ",\"format\":" << quote(leg.format)
         << ",\"width\":" << leg.width << ",\"height\":" << leg.height << ",\"rate_num\":" << leg.rateNum << ",\"rate_den\":" << leg.rateDen
         << ",\"channels\":" << leg.channels << ",\"interlaced\":" << (leg.interlaced ? "true" : "false") << ",\"grains\":" << leg.grains
-        << ",\"late\":" << leg.late << ",\"resyncs\":" << leg.resyncs << ",\"latency_ms\":" << leg.latencyMs << "}";
+        << ",\"late\":" << leg.late << ",\"resyncs\":" << leg.resyncs << ",\"latency_ms\":" << leg.latencyMs << ",\"gpu_copy\":" << quote(leg.gpuCopy)
+        << ",\"gpu_copy_frames\":" << leg.gpuCopyFrames << ",\"host_frames\":" << leg.hostFrames << "}";
     return out.str();
 }
 
@@ -307,6 +308,7 @@ HttpResponse Api::handle(HttpRequest const& request)
         out << "{\"version\":\"" << MV_VERSION << "\",\"mxl_revision\":\"" << MV_MXL_REVISION << "\",\"label\":"
             << quote(config_.nmosLabel.empty() ? config_.hostId : config_.nmosLabel) << ",\"backend\":\"" << config_.backend
             << "\",\"cuda_compiled\":" << (runtime_.cudaCompiled() ? "true" : "false") << ",\"cuda_devices\":" << runtime_.cudaDevices()
+            << ",\"gpu_flows\":" << quote(config_.gpuFlows) << ",\"gpu_flows_active\":" << (runtime_.gpuFlowsActive() ? "true" : "false")
             << ",\"max_inputs\":" << config_.maxInputs << ",\"outputs\":" << config_.outputs << ",\"grid\":" << config_.grid << ",\"preview_fps\":"
             << config_.previewFps << ",\"preview_mode\":" << quote(config_.previewMode) << ",\"preview\":{\"path\":" << quote(previewPlan(config_).path)
             << ",\"whep\":" << quote(previewWhepUrl(config_)) << ",\"hls\":" << quote(previewHlsUrl(config_)) << ",\"public\":{\"whep\":"
@@ -375,7 +377,8 @@ HttpResponse Api::handle(HttpRequest const& request)
                 << ",\"backend\":" << quote(output.backend) << ",\"video_flow_id\":" << quote(output.videoFlowId) << ",\"audio_flow_id\":" << quote(output.audioFlowId)
                 << ",\"domain_id\":" << quote(output.domainId) << ",\"frames\":" << output.frames << ",\"late\":" << output.late << ",\"missed\":" << output.missed
                 << ",\"compose_ms\":" << output.composeMs << ",\"audio_follow\":" << output.audioFollow << ",\"audio_channels\":" << output.audioChannels
-                << ",\"overlay\":" << quote(output.overlay) << ",\"feed_clients\":" << output.feedClients;
+                << ",\"overlay\":" << quote(output.overlay) << ",\"feed_clients\":" << output.feedClients << ",\"gpu_copy\":" << quote(output.gpuCopy)
+                << ",\"gpu_copy_grains\":" << output.gpuCopyGrains;
             // §6.1: the start layout chosen in the UI, and a layout the environment pins instead.
             auto const start = layouts_.startLayoutOf(output.index);
             auto const pinned = store_.pinnedLayout(output.index);

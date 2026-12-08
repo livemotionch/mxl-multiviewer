@@ -520,3 +520,27 @@ TEST_CASE("domain scan keeps mirror domains and ignores unknown fields")
     CHECK(local->label == "Cam");
     CHECK_FALSE(resolveDomain(root, "missing").has_value());
 }
+
+TEST_CASE("MV_GPU_FLOWS: auto by default, off, restart-flagged, invalid values rejected (1.5.1-lm.3)")
+{
+    auto const defaults = loadConfig({{"NMOS_ENABLE", "false"}}, {});
+    CHECK(defaults.gpuFlows == "auto");
+    CHECK(loadConfig({{"NMOS_ENABLE", "false"}, {"MV_GPU_FLOWS", "off"}}, {}).gpuFlows == "off");
+    CHECK(loadConfig({{"NMOS_ENABLE", "false"}, {"MV_GPU_FLOWS", "OFF"}}, {}).gpuFlows == "off");
+    CHECK(loadConfig({{"NMOS_ENABLE", "false"}}, {{"MV_GPU_FLOWS", "off"}}).gpuFlows == "off");
+    // The environment wins over the file.
+    CHECK(loadConfig({{"NMOS_ENABLE", "false"}, {"MV_GPU_FLOWS", "auto"}}, {{"MV_GPU_FLOWS", "off"}}).gpuFlows == "auto");
+    CHECK_THROWS_AS(loadConfig({{"NMOS_ENABLE", "false"}, {"MV_GPU_FLOWS", "on"}}, {}), ConfigError);
+    CHECK_THROWS_AS(loadConfig({{"NMOS_ENABLE", "false"}, {"MV_GPU_FLOWS", "cuda"}}, {}), ConfigError);
+    bool found = false;
+    for (auto const& def : settingSchema())
+    {
+        if (std::string(def.name) == "MV_GPU_FLOWS")
+        {
+            found = true;
+            CHECK(std::string(def.defaultValue) == "auto");
+            CHECK(def.restart);
+        }
+    }
+    CHECK(found);
+}

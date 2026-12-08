@@ -52,6 +52,8 @@ struct CudaComposeTiming
     float overlay = 0;
     float pack = 0;
     float download = 0;
+    // Livemotion 1.5.1-lm.3: the device copy of the packed frame into the head's GPU copy slot.
+    float publish = 0;
 };
 
 struct CudaComposeDesc
@@ -87,6 +89,10 @@ struct CudaComposeDesc
     // v210Out is an MXL grain of the calling thread's writer: it is page-locked on first
     // use and written by DMA (release with cudaReleaseHostMemory before the writer).
     bool v210OutIsGrain = false;
+    // Livemotion 1.5.1-lm.3 (MV_GPU_FLOWS): a slot of the head's GPU copy (device memory of at
+    // least v210RowBytes × height bytes). When set, the packed frame is also copied there on the
+    // device; when compose returns Ok that copy has completed, so the slot can be committed.
+    std::uint8_t* deviceOut = nullptr;
     // Filled when set and compose succeeds.
     CudaComposeTiming* timing = nullptr;
 };
@@ -148,6 +154,18 @@ bool cudaAlarmTake(CudaAlarmScan& out);
 // the whole overlay is uploaded. nullptr when CUDA is not usable.
 std::shared_ptr<CudaOverlay const> cudaUploadOverlay(std::shared_ptr<CudaOverlay const> const& previous, std::uint8_t const* rgba, int width, int height,
     CudaRect const* changes, int changeCount);
+
+// Livemotion 1.5.1-lm.3 (MV_GPU_FLOWS): a grain that is already on this GPU (a slot of a flow's
+// GPU copy, same byte layout as the MXL payload) copied on the device into a frame of the pool,
+// on the calling thread's upload stream. Returns once the copy has completed (the caller then
+// checks that the slot still held the grain), so the slot is never read after this returns.
+// nullptr when CUDA is not usable or the copy failed.
+std::shared_ptr<CudaFrame const> cudaCopyFrame(std::uint8_t const* v210Device, int v210RowBytes, std::uint8_t const* alpha10Device, int alphaRowBytes, int width,
+    int height);
+
+// The UUID of this process's device (device 0) and makes its primary context current on the
+// calling thread, for libmxl-gpu's CUDA helpers. False without CUDA.
+bool cudaDeviceUuid(std::uint8_t uuid[16]);
 
 // Unlock the MXL grain memory the calling thread passed to the functions here. Call it
 // before releasing that MXL reader or writer.

@@ -114,6 +114,7 @@ Precedence is environment, then `MV_CONFIG_FILE` (one flat JSON object of string
 | `MV_STATE_DIR` | `/config` (also `images/`) | yes |
 | `MXL_CLEANUP_ON_EXIT` | `false` | yes |
 | `MV_BACKEND` | `auto` | yes |
+| `MV_GPU_FLOWS` | `auto` (`off`: never use GPU copies of flows; see GPU copies below) | yes |
 | `MV_MAX_INPUTS` | `16` | yes |
 | `MV_OUTPUTS` | `1` (at most 4) | yes |
 | `MV_OUTPUT_FORMAT` | `1920x1080p50` | no |
@@ -198,6 +199,16 @@ docker run --gpus all --network host \
 ```
 
 The image sets `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` (video: NVENC for the WebRTC preview); a deployment that overrides it must keep `video`. `--network host` is the single-machine form. The platform Deployment uses the pod network and sets `NMOS_HOST_ADDRESS` from the pod IP.
+
+### GPU copies of flows (Livemotion, `MV_GPU_FLOWS`)
+
+On the CUDA backend the image uses [libmxl-gpu](https://github.com/livemotionch/mxl-gpu) (v0.1.0): GPU copies of MXL flows next to core MXL. Every flow stays an ordinary host flow; nothing changes for other readers.
+
+- **Inputs.** While a head shows a progressive input (v210 or v210a), its reader asks for the flow's GPU copy on this GPU (the copy's demand; `mxl-gpu-agent` uploads a host flow once per GPU for all its readers). When the copy holds the grain the reader has just read from the host flow (waiting at most half a grain, 4–10 ms: writers on one clock commit together and the agent uploads them one after another), the grain is copied on the device into the input's frame and the slot is checked once that copy has completed; otherwise (no agent, a stale or re-filled copy, a lapped slot) the host grain is uploaded exactly as without GPU copies. Interlaced inputs and inputs no head shows always use the host path. The copy is not held across frames: a head may show a grain many frames old.
+- **Heads.** Each head publishes its video as a GPU copy with 8 slots, written by the head itself (`MXL_GPU_WRITER_NATIVE`: agents keep out): the packed frame is copied into the slot on the device next to the download into the MXL grain and committed after the GPU has finished, next to the MXL commit. The host grain is always written (DeckLink outputs and every other host reader keep reading it). A GPU function after the multiviewer then reads the heads without a round trip through RAM.
+- **Status.** `GET /api/v1/info`: `gpu_flows` (the setting), `gpu_flows_active`. `GET /api/v1/inputs`: per leg `gpu_copy` (`off`: not asked for; `reading`: the last grain came from the copy; `waiting`: asked for, the last grain came from the host), `gpu_copy_frames`, `host_frames`. `GET /api/v1/outputs`: `gpu_copy` (`off`, `publishing`, `failed`), `gpu_copy_grains`. Metrics: `input_frames_total{input,source}` (`gpu_copy`, `host`), `gpu_copy_fallbacks_total{input,reason}`, `gpu_copy_imports_total{input}`, `output_gpu_copy_grains_total{head}`, `compose_gpu_seconds{stage="publish"}`. The log line `gpu_flows` says at start whether they are used and why not.
+- `MV_GPU_FLOWS=off`, the CPU backend, or a build without libmxl-gpu (CMake finds it with `find_package(mxl-gpu CONFIG)`; without nvcc it is not used) behave exactly as 1.5.1-lm.2. libmxl-gpu loads libmxl and libcuda at run time; the image carries `libmxl-gpu.so.0`.
+- Hosts run one `mxl-gpu-agent` (`--runtime nvidia --gpus all`, the MXL root mounted) for the input copies; without it the inputs simply stay on the host path. `tests/integration/gpu_flows.sh` is the GPU host test.
 
 `docker/docker-compose.gpu.yaml` is the Compose form of that (`--gpus` via a device reservation). `deploy/mxl-multiviewer-gpu.yaml` is the Kubernetes form (`runtimeClassName: nvidia`, `nvidia.com/gpu: 1`). `deploy/mxl-multiviewer.yaml` does not request a GPU; `auto` stays on CPU. `MV_BACKEND=cuda` with no device exits 75. `MV_BACKEND=cuda` on a binary built without nvcc (the CI job, not the image) exits 78.
 
