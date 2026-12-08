@@ -1239,8 +1239,11 @@ struct Engine::Impl
                     // completed. Anything else (no copy yet, a lapped or re-filled slot) reads the
                     // host grain below exactly as without GPU copies.
                     std::uint64_t const grainNs = mxlIndexToTimestamp(&grainRate, grain.index + 1) - mxlIndexToTimestamp(&grainRate, grain.index);
+                    auto const waitStart = std::chrono::steady_clock::now();
                     auto const result = gpuCopy.frame(grain.index, grain.grainSize, rowBytes, layout.fillBytes, alphaKey != nullptr ? keyRow : 0, width,
                         height, std::clamp<std::uint64_t>(grainNs / 2, kGpuCopyWaitMinNs, kGpuCopyWaitMaxNs), saved.gpu);
+                    metrics.observe("gpu_copy_wait_seconds", {{"input", std::to_string(input)}},
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - waitStart).count());
                     if (result != GpuFlowInput::Result::Copied)
                     {
                         metrics.inc("gpu_copy_fallbacks_total", {{"input", std::to_string(input)}, {"reason", gpuCopyReason(result)}});

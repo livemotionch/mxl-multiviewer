@@ -198,6 +198,14 @@ wait
 AFTER_A="$(missed_late "$PORT_A")"; AFTER_B="$(missed_late "$PORT_B")"
 echo "compare: $RESULT"
 echo "missed/late/input-late A: $BEFORE_A -> $AFTER_A, B: $BEFORE_B -> $AFTER_B"
+echo "copy waits A (all inputs, whole run): $(api "$PORT_A" /metrics | python3 -c '
+import re, sys
+b = {}
+for l in sys.stdin:
+    m = re.match(r"mxl_multiviewer_gpu_copy_wait_seconds_bucket\{.*le=\"([^\"]+)\".*\} (\S+)", l)
+    if m:
+        b[m.group(1)] = b.get(m.group(1), 0) + float(m.group(2))
+print(" ".join(f"le {k}s: {int(v)}" for k, v in b.items()))')"
 echo "fallbacks A: $(api "$PORT_A" /metrics | grep gpu_copy_fallbacks_total | sed 's/mxl_multiviewer_gpu_copy_fallbacks_total//' | tr '\n' ' ')"
 echo "== inputs A"; inputs "$PORT_A"
 inputs "$PORT_A" | awk -v n="$INPUTS" '$1 <= n + 1 && $3 != "waiting" { exit 1 }' || { echo "A's inputs must wait for their copies without the agent" >&2; exit 1; }
@@ -224,6 +232,18 @@ done
 echo "== inputs A"; inputs "$PORT_A"
 echo "imports A: $(metric "$PORT_A" 'gpu_copy_imports_total')"
 [[ "$ok" == 1 ]] || { echo "A did not read the GPU copies again" >&2; exit 1; }
+RESULT="$(compare 5)" || true
+echo "compare: $RESULT"
+echo "$RESULT" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read()); assert r["different"] == 0 and r["same"] > 0, r'
+echo "== layout 2x2: only the inputs it shows keep their copies' demand"
+for port in "$PORT_A" "$PORT_B"; do curl -sf -X POST "http://127.0.0.1:$port/api/v1/layouts/2x2/activate" >/dev/null; done
+ok=0
+for _ in $(seq 1 20); do
+  sleep 0.5
+  inputs "$PORT_A" | awk -v n="$INPUTS" '($1 <= 4 && $3 != "reading") || ($1 > 4 && $3 != "off") { exit 1 }' && { ok=1; break; }
+done
+echo "== inputs A"; inputs "$PORT_A"
+[[ "$ok" == 1 ]] || { echo "unshown inputs must drop their copies" >&2; exit 1; }
 RESULT="$(compare 5)" || true
 echo "compare: $RESULT"
 echo "$RESULT" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read()); assert r["different"] == 0 and r["same"] > 0, r'

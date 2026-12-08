@@ -582,6 +582,7 @@ Prefix `mxl_multiviewer_`.
 | `input_frames_total` | counter (`MV_GPU_FLOWS` active): device frames of an input by where they came from | `input`, `source` (`gpu_copy`, `host`) |
 | `gpu_copy_fallbacks_total` | counter (`MV_GPU_FLOWS`): grains of a shown input read from the host although its GPU copy was asked for | `input`, `reason` (`not_ready`, `timeout`, `too_late`, `stale`, `mismatch`, `failed`) |
 | `gpu_copy_imports_total` | counter (`MV_GPU_FLOWS`): GPU copy memory imported (first fill, a new filler) | `input` |
+| `gpu_copy_wait_seconds` | histogram (`MV_GPU_FLOWS`): per grain of a shown input, the wait for its GPU copy and the device copy | `input` |
 | `output_gpu_copy_grains_total` | counter (`MV_GPU_FLOWS`): head grains published in the head's GPU copy | `head` |
 | `feed_clients` | gauge: WebSocket clients of the head's feed (§6.5) | `head` |
 | `feed_messages_total`, `feed_bytes_total` | counter: feed messages and bytes sent | `head`, `kind` (`layout`, `state`, `state_refresh`, `meters`) |

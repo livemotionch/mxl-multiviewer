@@ -5,7 +5,9 @@
 
 #include <unistd.h>
 
+#include <chrono>
 #include <cstring>
+#include <future>
 #endif
 
 namespace mv
@@ -47,6 +49,28 @@ struct GpuFlowInput::Impl
     // The last grain came from the copy (state "reading"; else "waiting").
     bool copied = false;
     std::uint64_t imports = 0;
+    // An import running on its own thread (it maps the allocation: 20-40 ms were seen, more than a
+    // grain's budget on the reader thread).
+    struct Import
+    {
+        mxlGpuCudaMemory memory = nullptr;
+        std::uint64_t base = 0;
+        std::uint64_t generation = 0;
+        std::uint64_t grainSize = 0;
+    };
+    std::future<Import> pending;
+
+    void dropPending()
+    {
+        if (pending.valid())
+        {
+            auto const done = pending.get();
+            if (done.memory != nullptr)
+            {
+                mxlGpuCudaFree(done.memory);
+            }
+        }
+    }
 
     void detach()
     {
@@ -62,6 +86,7 @@ struct GpuFlowInput::Impl
 
     void release()
     {
+        dropPending();
         detach();
         if (reader != nullptr)
         {
@@ -73,11 +98,32 @@ struct GpuFlowInput::Impl
         copied = false;
     }
 
-    // Never waits for the filler: GetMemory only hands out what the library's own thread fetched.
+    // Never waits: GetMemory only hands out what the library's own thread fetched, and the import
+    // runs on a thread of its own; the grains until it is done are read from the host.
     bool attach()
     {
         if (attached)
         {
+            return true;
+        }
+        if (pending.valid())
+        {
+            if (pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            {
+                return false;
+            }
+            auto const done = pending.get();
+            if (done.memory == nullptr)
+            {
+                return false;
+            }
+            detach();
+            imported = done.memory;
+            base = done.base;
+            generation = done.generation;
+            grainSize = done.grainSize;
+            attached = true;
+            ++imports;
             return true;
         }
         mxlGpuMemory memory{};
@@ -85,19 +131,21 @@ struct GpuFlowInput::Impl
         {
             return false;
         }
-        detach();
-        std::uint64_t pointer = 0;
-        if (mxlGpuCudaImport(ordinal, &memory, &pointer, &imported) != MXL_GPU_OK) // consumes memory.fd
-        {
-            imported = nullptr;
-            return false;
-        }
-        base = pointer;
-        generation = memory.generation;
-        grainSize = memory.grainSize;
-        attached = true;
-        ++imports;
-        return true;
+        // libmxl-gpu makes the device's primary context (the CUDA runtime's) current on the new thread.
+        pending = std::async(std::launch::async, [device = ordinal, memory]() mutable {
+            Import done;
+            std::uint64_t pointer = 0;
+            if (mxlGpuCudaImport(device, &memory, &pointer, &done.memory) != MXL_GPU_OK) // consumes memory.fd
+            {
+                done.memory = nullptr;
+                return done;
+            }
+            done.base = pointer;
+            done.generation = memory.generation;
+            done.grainSize = memory.grainSize;
+            return done;
+        });
+        return false;
     }
 };
 
@@ -156,6 +204,14 @@ GpuFlowInput::Result GpuFlowInput::frame(std::uint64_t index, std::uint64_t grai
     if (d.grainSize != grainSize)
     {
         return Result::Mismatch;
+    }
+    // Wait only while the filler keeps up: the copy holds the grain before this one. A filler that
+    // died or froze still looks alive until its heartbeat is stale (100 ms); without this every
+    // grain of that time would wait the whole timeout before the host upload.
+    std::uint64_t head = UINT64_MAX;
+    if (timeoutNs > 0 && (mxlGpuReaderGetHead(d.reader, &head) != MXL_GPU_OK || head == UINT64_MAX || head + 1 < index))
+    {
+        timeoutNs = 0;
     }
     std::uint64_t offset = 0;
     auto status = mxlGpuReaderWaitGrain(d.reader, d.generation, index, timeoutNs, &offset, nullptr);

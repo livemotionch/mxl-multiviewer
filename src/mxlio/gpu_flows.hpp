@@ -45,7 +45,8 @@ public:
         Failed      // a CUDA or system call failed
     };
 
-    // Grain `index` of the copy into a device frame: waits up to `timeoutNs` for it, copies the
+    // Grain `index` of the copy into a device frame: waits up to `timeoutNs` for it (only while the
+    // copy already holds the grain before it: a filler that stopped costs one wait), copies the
     // fill (and the key at `keyOffset` bytes when keyRowBytes > 0) into a frame of the pool and
     // checks that the slot still held the grain once the copy completed. On anything but Copied
     // the caller reads the host grain exactly as without GPU copies.
