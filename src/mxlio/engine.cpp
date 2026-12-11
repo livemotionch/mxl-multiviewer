@@ -426,6 +426,8 @@ struct Engine::Impl
     struct HeadHandover
     {
         std::atomic<std::uint64_t> composing{0};
+        // The rate `composing` counts in (numerator << 32 | denominator).
+        std::atomic<std::uint64_t> composingRate{(50ull << 32) | 1ull};
         std::atomic<bool> writerOpen{false};
         std::atomic<std::uint64_t> doneThrough{0};
         std::atomic<int> warmFrames{0};
@@ -436,8 +438,34 @@ struct Engine::Impl
     // Bumped by every load (handoverWarmUp); 0 before the first.
     std::atomic<std::uint64_t> warmUp{0};
     std::atomic<std::int64_t> warmUpSinceMs{0};
-    // Head 1's grain rate when the engine started: the handover's index.
-    mxlRational handoverRate{50, 1};
+    // The handover's grain rate (numerator << 32 | denominator): head 1's configured rate, or
+    // the old process's from the snapshot. Not head 1's format now: a head's format changes at
+    // run time, the index both processes split the grains by must not.
+    std::atomic<std::uint64_t> handoverRatePacked{(50ull << 32) | 1ull};
+
+    static mxlRational unpackRate(std::uint64_t packed)
+    {
+        mxlRational rate{};
+        rate.numerator = static_cast<decltype(rate.numerator)>(packed >> 32);
+        rate.denominator = static_cast<decltype(rate.denominator)>(packed & 0xffffffffull);
+        return rate;
+    }
+
+    static std::uint64_t packRate(mxlRational const& rate)
+    {
+        return (static_cast<std::uint64_t>(rate.numerator) << 32) | (static_cast<std::uint64_t>(rate.denominator) & 0xffffffffull);
+    }
+
+    mxlRational handoverRate() const { return unpackRate(handoverRatePacked.load(std::memory_order_relaxed)); }
+
+    void setHandoverRate(std::int64_t numerator, std::int64_t denominator)
+    {
+        if (numerator > 0 && denominator > 0)
+        {
+            handoverRatePacked.store((static_cast<std::uint64_t>(numerator) << 32) | (static_cast<std::uint64_t>(denominator) & 0xffffffffull),
+                std::memory_order_relaxed);
+        }
+    }
 
     HeadHandover& headState(int head) { return headHandover[static_cast<std::size_t>(head - 1)]; }
 
@@ -445,6 +473,7 @@ struct Engine::Impl
     // both sides, so every grain of every head is written by exactly one of them.
     std::uint64_t handoverIndexOf(mxlRational const& rate, std::uint64_t index) const
     {
+        auto const handoverRate = this->handoverRate();
         if (rate.numerator == handoverRate.numerator && rate.denominator == handoverRate.denominator)
         {
             return index;
@@ -2381,6 +2410,7 @@ struct Engine::Impl
             }
             // Handover: whether this process writes this grain; else whether it draws it anyway
             // (a warm standby: into nothing) or skips it (a standby before the state, or handed over).
+            headState(head).composingRate.store(packRate(rate), std::memory_order_relaxed);
             headState(head).composing.store(index, std::memory_order_relaxed);
             bool const writing = writesGrain(rate, index);
             bool const warm = !writing && handover->warms();
@@ -3252,7 +3282,7 @@ void Engine::start()
     sampleGpuMemory();
     {
         auto const format = impl_->runtime.headFormat(1);
-        impl_->handoverRate = mxlRational{format.rateNum, format.rateDen};
+        impl_->setHandoverRate(format.rateNum, format.rateDen);
     }
     impl_->run.store(true);
     impl_->runtime.touch();
@@ -3378,11 +3408,24 @@ void Engine::setHandover(mxl_handover::Handover* handover)
 
 std::uint64_t Engine::handoverIndex() const
 {
+    // Head 1's grain in its own rate (its format may run at another rate than the handover's).
     if (auto const composing = impl_->headState(1).composing.load(); composing != 0)
     {
-        return composing;
+        return impl_->handoverIndexOf(Impl::unpackRate(impl_->headState(1).composingRate.load()), composing);
     }
-    return mxlGetCurrentIndex(&impl_->handoverRate);
+    auto const rate = impl_->handoverRate();
+    return mxlGetCurrentIndex(&rate);
+}
+
+std::pair<std::uint32_t, std::uint32_t> Engine::handoverRate() const
+{
+    auto const rate = impl_->handoverRate();
+    return {static_cast<std::uint32_t>(rate.numerator), static_cast<std::uint32_t>(rate.denominator)};
+}
+
+void Engine::setHandoverRate(std::uint32_t numerator, std::uint32_t denominator)
+{
+    impl_->setHandoverRate(numerator, denominator);
 }
 
 void Engine::handoverWarmUp()

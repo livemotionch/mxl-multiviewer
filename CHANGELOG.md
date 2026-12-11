@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.1-lm.5 (Livemotion branch `handover-0.3`)
+
+The standby check no longer depends on one flow. On the dev VM the running multiviewer wrote its head 1 in another format than configured (a head's format changes at run time, a flow's id comes with its format), so the new version's check (`at_start` on head 1's flow for the configured format) found nobody, started active, registered the same NMOS node and, removed by the orchestrator, removed the running one's output domain (`MXL_CLEANUP_ON_EXIT`) and deregistered its node.
+
+- `third_party/mxl_handover/mxl_handover.hpp`: [mxl-handover](https://github.com/livemotionch/mxl-handover) v0.3.0, vendored unchanged. `main` takes the process's `mxl_handover::Presence` first thing (before any flow is opened) and keeps it for the whole run: a shared lock on `.mxl-handover.lock` in `MV_STATE_DIR` (the instance's volume). `Handover::start(MV_STATE_DIR, output domain, presence)` replaces `Handover::at_start`: with `LM_HANDOVER=standby` a multiviewer is a standby while another process of the instance holds the lock, or (1.5.1-lm.4 and older, without it) writes any flow in the output domain, whatever formats its heads run at.
+- Formats changed at run time: `load` sets each head's format as the old one runs it (so the standby opens the old one's flows before it is ready), logged as `handover_head_format` instead of a load warning.
+- The handover's grain index counts in head 1's configured rate (the engine's start), as before, now also for `GET /api/v1/handover`'s `index` and `grain_rate` (they were head 1's composing grain and its rate now: wrong once head 1 ran at another rate). The snapshot carries it as `grain_rate` and the standby takes it; a snapshot without it (1.5.1-lm.4) leaves the standby's own (the same settings).
+- Tests: `test_handover.cpp` (`grain_rate` round trip and its absence, a snapshot whose heads run other formats and another rate than configured, `Handover::start` by the presence lock and by a lockless writer of another flow); `tests/integration/handover.py` `E2E_HEAD1_FORMAT` (A's head 1 in another format when B starts) and `E2E_OLD_BIN` (A an older version).
+
 ## 1.5.1-lm.4 (Livemotion branch `handover`)
 
 Updates without interruption (the handover, lm-mxl-stack `docs/function-handover.md`): the orchestrator moves a running multiviewer to another version without a missing grain on any head.

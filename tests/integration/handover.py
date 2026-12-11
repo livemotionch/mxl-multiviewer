@@ -16,6 +16,14 @@ drew 50 grains before.
 
 `build` holds mxl-multiviewer, mxl-mv-writer and mxl-mv-sums (built with MV_WITH_NMOS).
 Exit status 0 when every check passes.
+
+E2E_HEAD1_FORMAT=960x540p50: A's head 1 runs in that format (changed at run time, as on the dev
+VM) when B starts, so A writes another head 1 flow than B's configuration names: B must still be
+a standby (presence lock; a version without it: any flow written in the output domain), take
+A's formats from the snapshot and write A's flows. A rate other than 50 (640x360p25) checks
+the grains split by the handover's index on a head at another rate.
+E2E_OLD_BIN=dir: A is the mxl-multiviewer in dir (an older version, e.g. 1.5.1-lm.4 without
+the presence lock); B is BIN's.
 """
 import json
 import math
@@ -99,7 +107,7 @@ def handover(m):
     return call("GET", api(m, "/handover"))[1]
 
 
-def multiviewer(name, extra=None):
+def multiviewer(name, extra=None, binary=None):
     env = dict(os.environ)
     for k in ["LM_HANDOVER", "MV_CONFIG_FILE"]:
         env.pop(k, None)
@@ -114,7 +122,7 @@ def multiviewer(name, extra=None):
         "LOG_LEVEL": "info", "LOG_FORMAT": "text",
     })
     env.update(extra or {})
-    proc = subprocess.Popen([f"{BIN}/mxl-multiviewer"], env=env, stdout=open(f"{ROOT}/{name}.log", "a"), stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([f"{binary or BIN}/mxl-multiviewer"], env=env, stdout=open(f"{ROOT}/{name}.log", "a"), stderr=subprocess.STDOUT)
     procs.append(proc)
     wait(f"multiviewer {name}", lambda: proc.poll() is None and call("GET", api(name, "/info"))[0] == 200
          and call("GET", node(name, "/node/v1.3/receivers"))[0] == 200)
@@ -194,7 +202,9 @@ def main():
     stop(lonely)
     shutil.rmtree(f"{ROOT}/mv", ignore_errors=True)
 
-    a = multiviewer("a")
+    old_bin = os.environ.get("E2E_OLD_BIN") or None
+    a = multiviewer("a", binary=old_bin)
+    print(f"     A: {call('GET', api('a', '/info'))[1].get('version')}{' (' + old_bin + ')' if old_bin else ''}", flush=True)
     info = call("GET", api("a", "/info"))[1]
     node_id, receivers = info["node_id"], info["receivers"]
     wait("A registered", lambda: registry_node_port(node_id) == PORTS["a"]["nmos"])
@@ -203,6 +213,20 @@ def main():
                    call("GET", api("a", "/outputs"))[1]["outputs"])
     heads = [o["video_flow_id"] for o in outputs]
     check("A writes two heads", all(heads) and len(set(heads)) == 2, heads)
+    head1_format = os.environ.get("E2E_HEAD1_FORMAT")
+    if head1_format:
+        # The dev VM: a head's format changed at run time; B's configuration still names the
+        # start format, whose flow nobody writes now.
+        configured = heads[0]
+        call("PUT", api("a", "/outputs/1"), {"format": head1_format})
+        def changed():
+            now = call("GET", api("a", "/outputs"))[1]["outputs"]
+            return now if now[0]["video_flow_id"] not in ("", configured) and now[0]["format"] == head1_format else None
+        outputs = wait("A's head 1 in its new format", changed)
+        heads = [o["video_flow_id"] for o in outputs]
+        check(f"A's head 1 runs {head1_format}, another flow than configured", heads[0] != configured and len(set(heads)) == 2,
+              [(o["format"], o["video_flow_id"]) for o in outputs])
+        time.sleep(0.5)
     call("POST", f"http://127.0.0.1:{CTL}/state?source={SRC_PGM}&value=true", b"")
     call("POST", f"http://127.0.0.1:{CTL}/state?source={SRC_PVW}&value=false", b"")
     patch_tally("a", receivers[0]["tally_program"], SND_PGM, SRC_PGM)
@@ -213,6 +237,8 @@ def main():
     b = multiviewer("b", {"LM_HANDOVER": "standby"})
     st = handover("b")
     check("B is a standby", st["phase"] == "standby" and not st["registered"], st)
+    if st["phase"] != "standby":
+        raise RuntimeError("B started active next to A")
     check("A is active", handover("a")["phase"] == "active")
     code, _, headers = call("PUT", api("b", "/tally"), {"inputs": [{"input": 1, "rh": 1}]}, ok=(503,))
     check("a standby refuses control (503, Retry-After)", code == 503 and headers.get("Retry-After") == "1", code)
@@ -251,6 +277,8 @@ def main():
           json.dumps({k: v for k, v in snapshot.items() if k != "layouts"})[:400])
     loaded = call("POST", api("b", "/handover/load"), json.dumps(snapshot).encode())[1]
     check("state loaded without warnings", loaded["warnings"] == [], loaded["warnings"])
+    check("the snapshot has A's head formats", [h["format"] for h in snapshot["heads"]] == [o["format"] for o in outputs],
+          [h["format"] for h in snapshot["heads"]])
     wait("B ready", lambda: handover("b")["ready"])
     ready_s = time.time() - t0
     # B's IS-07 receivers are subscribed: a change reaches it.
@@ -281,7 +309,7 @@ def main():
     outs = call("GET", api("b", "/outputs"))[1]["outputs"]
     check("B shows A's layouts and overlay modes", [(o["layout"], o["overlay"]) for o in outs] == [("ho-show", "burned"), ("ho-two", "none")],
           [(o["layout"], o["overlay"]) for o in outs])
-    check("B writes A's flows", [o["video_flow_id"] for o in outs] == heads)
+    check("B writes A's flows", [o["video_flow_id"] for o in outs] == heads, [(o["format"], o["video_flow_id"]) for o in outs])
     b_inputs = call("GET", api("b", "/inputs"))[1]["inputs"]
     for i in range(2):
         same = {k: (a_inputs[i][k], b_inputs[i][k]) for k in ("tsl_text", "tsl_lh", "tsl_rh", "tsl_text_tally", "tally", "tally_state")}
@@ -292,6 +320,11 @@ def main():
     check("B's tally receiver has A's connection", active["master_enable"] and active["transport_params"][0]["ext_is_07_source_id"] == SRC_PGM)
 
     for h, proc in enumerate(sums):
+        # A head at another rate than the handover's: its grains by their time; the inputs
+        # repeat every second, so a head's picture every `period` grains.
+        fps = outputs[h]["format"].split("p")[-1].split("i")[-1]
+        period = round(float(fps))
+        at_h = math.ceil(at * period * rate["denominator"] / rate["numerator"])
         out, _ = proc.communicate(timeout=30)
         procs.remove(proc)
         rows = [l.split() for l in out.splitlines() if l.strip() and l.split()[0].isdigit()]
@@ -299,23 +332,25 @@ def main():
         gaps = [(p, n) for p, n in zip(idx, idx[1:]) if n != p + 1]
         bad = [r for r in rows if len(r) != 3 or r[2] != "0"]
         name = f"head {h + 1}"
-        check(f"{name}: grains around the handover", idx and idx[0] < at - 50 and idx[-1] > at + 100, f"{idx[:1]}..{idx[-1:]} at {at}")
+        check(f"{name}: grains around the handover", idx and idx[0] < at_h - period and idx[-1] > at_h + 2 * period, f"{idx[:1]}..{idx[-1:]} at {at_h}")
         # Around the switch (50 grains before to 150 after) strictly; elsewhere a grain late by more
         # than four grains is the machine's load (one process alone shows it as well): reported.
-        near = [r for r in rows if at - 50 <= int(r[0]) < at + 150]
+        near = [r for r in rows if at_h - period <= int(r[0]) < at_h + 3 * period]
         check(f"{name}: no grain missing", not gaps, gaps[:5])
-        check(f"{name}: no grain missing or invalid around the switch", len(near) == 200 and all(len(r) == 3 and r[2] == "0" for r in near),
-              f"{len(near)} grains, {[(int(r[0]) - at, r[2]) for r in near if len(r) != 3 or r[2] != '0'][:8]} (grain - at)")
-        print(f"     {name}: invalid elsewhere (late more than four grains): {[(int(r[0]) - at, r[2]) for r in bad][:8]} (grain - at)", flush=True)
+        check(f"{name}: no grain missing or invalid around the switch", len(near) == 4 * period and all(len(r) == 3 and r[2] == "0" for r in near),
+              f"{len(near)} grains, {[(int(r[0]) - at_h, r[2]) for r in near if len(r) != 3 or r[2] != '0'][:8]} (grain - at)")
+        print(f"     {name} ({outputs[h]['format']}): invalid elsewhere (late more than four grains): "
+              f"{[(int(r[0]) - at_h, r[2]) for r in bad][:8]} (grain - at)", flush=True)
         hashes = {int(r[0]): r[1] for r in rows if len(r) == 3 and r[2] == "0"}
-        pairs = [(i, hashes.get(i), hashes.get(i - 50)) for i in range(at, at + 100)]
+        pairs = [(i, hashes.get(i), hashes.get(i - period)) for i in range(at_h, at_h + 2 * period)]
         diff = [p for p in pairs if not p[1] or p[1] != p[2]]
-        check(f"{name}: B draws what A drew (grain i = grain i - 50, 100 grains from the switch)", not diff, f"{len(diff)} differ: {diff[:3]}")
-        moving = len({hashes.get(i) for i in range(at, at + 50)})
-        check(f"{name}: the picture changes every grain (period 50)", moving == 50, moving)
-        before = [(i, hashes.get(i), hashes.get(i - 50)) for i in range(at - 50, at)]
-        print(f"     {name}: {len(rows)} grains, A's own last 50 vs 50 before: {sum(1 for p in before if p[1] and p[1] == p[2])}/50 equal",
-              flush=True)
+        check(f"{name}: B draws what A drew (grain i = grain i - {period}, {2 * period} grains from the switch)", not diff,
+              f"{len(diff)} differ: {diff[:3]}")
+        moving = len({hashes.get(i) for i in range(at_h, at_h + period)})
+        check(f"{name}: the picture changes every grain (period {period})", moving == period, moving)
+        before = [(i, hashes.get(i), hashes.get(i - period)) for i in range(at_h - period, at_h)]
+        print(f"     {name}: {len(rows)} grains, A's own last {period} vs {period} before: "
+              f"{sum(1 for p in before if p[1] and p[1] == p[2])}/{period} equal", flush=True)
 
     print(f"     late/missed frames per head: A before the freeze {a_late}, B at the end "
           f"{[(o['late'], o['missed']) for o in call('GET', api('b', '/outputs'))[1]['outputs']]}", flush=True)

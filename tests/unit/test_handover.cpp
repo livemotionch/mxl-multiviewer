@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 using namespace mv;
@@ -55,6 +57,7 @@ struct Process
     int warmUps = 0;
     int registered = 0;
     std::uint64_t index = 1000;
+    std::pair<std::uint32_t, std::uint32_t> rate{50, 1};
     MultiviewerFunction function;
 
     explicit Process(mxl_handover::Start start, std::string const& layoutsPath = "")
@@ -70,6 +73,8 @@ struct Process
     {
         HandoverHooks h;
         h.grainIndex = [this] { return index; };
+        h.grainRate = [this] { return rate; };
+        h.setGrainRate = [this](std::uint32_t n, std::uint32_t d) { rate = {n, d}; };
         h.routes = [this] { return routes; };
         h.applyRoute = [this](RouteState const& route) {
             for (auto& have : routes)
@@ -125,7 +130,9 @@ std::string tempDir(char const* name)
 TEST_CASE("handover snapshot: JSON round trip")
 {
     MultiviewerSnapshot a;
-    a.version = "1.5.1-lm.4";
+    a.version = "1.5.1-lm.5";
+    a.rateNum = 60000;
+    a.rateDen = 1001;
     a.layouts = R"({"active":"2x2","layouts":[]})";
     a.heads = {HandoverHead{1, "quad", "none", 3, 2, "1920x1080p50"}, HandoverHead{2, "2x2", "burned", 0, 16, "1280x720p50"}};
     TallyHold tally;
@@ -145,6 +152,8 @@ TEST_CASE("handover snapshot: JSON round trip")
     MultiviewerSnapshot b;
     REQUIRE_FALSE(parseSnapshot(snapshotJson(a), b));
     CHECK(b.version == a.version);
+    CHECK(b.rateNum == 60000);
+    CHECK(b.rateDen == 1001);
     CHECK(parsed(b.layouts) == parsed(a.layouts));
     CHECK(b.heads == a.heads);
     CHECK(b.tally == a.tally);
@@ -156,6 +165,12 @@ TEST_CASE("handover snapshot: JSON round trip")
     CHECK_FALSE(b.routes[1].video);
     CHECK(b.routes[1].flowId == "f2");
     CHECK(parsed(b.tallyConnections) == parsed(a.tallyConnections));
+
+    // 1.5.1-lm.4 sent no grain_rate: none (the standby keeps its own).
+    MultiviewerSnapshot old;
+    REQUIRE_FALSE(parseSnapshot(R"({"version":"1.5.1-lm.4","layouts":{"active":"2x2","layouts":[]},"heads":[]})", old));
+    CHECK(old.rateNum == 0);
+    CHECK(old.rateDen == 0);
 
     MultiviewerSnapshot c;
     CHECK(parseSnapshot("not json", c).has_value());
@@ -359,4 +374,89 @@ TEST_CASE("handover: tally hold round trip on the runtime")
     }
     CHECK(ib[3].tallyLink == "lost");
     CHECK(ib[1].tslLh == 2);
+}
+
+TEST_CASE("handover: the old one's heads run other formats than configured; the standby takes them and its rate")
+{
+    // The dev VM: heads changed at run time (head 1 another rate even); this one's configuration
+    // still has the start formats. The standby takes the old one's formats (so its flows) and
+    // splits the grains by the old one's index, without a warning.
+    Process a(mxl_handover::Start::active);
+    Process b(mxl_handover::Start::standby);
+    auto const configured = b.runtime.headFormat(1).token();
+    a.runtime.setHeadFormat(1, parseVideoFormat("1280x720p25"));
+    a.runtime.setHeadFormat(2, parseVideoFormat("960x540p50"));
+    a.rate = {25, 1};
+    REQUIRE(configured != "1280x720p25");
+    auto const frozen = a.post("/freeze");
+    REQUIRE(frozen.status == 200);
+    auto const snapshot = parsed(frozen.body).get("snapshot");
+    CHECK(snapshot.get("grain_rate").get("numerator").get<double>() == 25);
+    auto const loaded = b.post("/load", snapshot.serialize());
+    REQUIRE(loaded.status == 200);
+    CHECK(parsed(loaded.body).get("warnings").get<picojson::array>().empty());
+    CHECK(b.runtime.headFormat(1).token() == "1280x720p25");
+    CHECK(b.runtime.headFormat(2).token() == "960x540p50");
+    CHECK(b.rate == std::pair<std::uint32_t, std::uint32_t>{25, 1});
+    auto const st = b.status();
+    CHECK(st.get("grain_rate").get("numerator").get<double>() == 25);
+
+    // A snapshot of 1.5.1-lm.4 (no grain_rate): the standby keeps its own rate.
+    Process c(mxl_handover::Start::standby);
+    auto old = parsed(snapshot.serialize());
+    old.get<picojson::object>().erase("grain_rate");
+    REQUIRE(c.post("/load", old.serialize()).status == 200);
+    CHECK(c.rate == std::pair<std::uint32_t, std::uint32_t>{50, 1});
+    CHECK(c.runtime.headFormat(2).token() == "960x540p50");
+}
+
+TEST_CASE("handover: start by the presence lock, whatever flows the running one writes")
+{
+    auto const dir = tempDir("presence");
+    auto const state = dir + "/config";
+    auto const domain = dir + "/mv";
+    std::filesystem::create_directories(domain);
+    ::unsetenv(mxl_handover::env);
+    {
+        // Not asked: active, also next to another process.
+        mxl_handover::Presence running;
+        CHECK_FALSE(running.claim(state));
+        CHECK(running.held());
+        mxl_handover::Presence presence;
+        CHECK(mxl_handover::Handover::start(state, domain, presence) == mxl_handover::Start::active);
+        CHECK(presence.held());
+    }
+    ::setenv(mxl_handover::env, "standby", 1);
+    {
+        // Asked, nobody else: active (after a reboot, or the old one gone).
+        mxl_handover::Presence presence;
+        CHECK(mxl_handover::Handover::start(state, domain, presence) == mxl_handover::Start::active);
+    }
+    {
+        // Asked, another process of the instance runs (it holds the presence lock; it writes no
+        // flow the standby would look for): standby.
+        mxl_handover::Presence running;
+        CHECK_FALSE(running.claim(state));
+        mxl_handover::Presence presence;
+        CHECK(mxl_handover::Handover::start(state, domain, presence) == mxl_handover::Start::standby);
+    }
+    {
+        // Asked, a version without the lock (1.5.1-lm.4) writes head 1 in another format than this
+        // one's configuration (another flow id): its writer lock on any flow of the domain is enough.
+        auto const flow = domain + "/0b4c5e8e-0000-4000-8000-000000000001.mxl-flow";
+        std::filesystem::create_directories(flow);
+        std::ofstream(flow + "/data") << "x";
+        int const fd = ::open((flow + "/data").c_str(), O_RDONLY | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        REQUIRE(::flock(fd, LOCK_SH) == 0);
+        {
+            mxl_handover::Presence presence;
+            CHECK(mxl_handover::Handover::start(state, domain, presence) == mxl_handover::Start::standby);
+        }
+        ::close(fd);
+        mxl_handover::Presence after;
+        CHECK(mxl_handover::Handover::start(state, domain, after) == mxl_handover::Start::active);
+    }
+    ::unsetenv(mxl_handover::env);
+    std::filesystem::remove_all(dir);
 }

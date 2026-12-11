@@ -5,6 +5,7 @@
 #include "version.hpp"
 
 #include <array>
+#include <tuple>
 
 namespace mv
 {
@@ -84,6 +85,13 @@ std::string snapshotJson(MultiviewerSnapshot const& snapshot)
 {
     picojson::object root;
     root["version"] = text(snapshot.version);
+    if (snapshot.rateNum > 0 && snapshot.rateDen > 0)
+    {
+        picojson::object rate;
+        rate["numerator"] = number(snapshot.rateNum);
+        rate["denominator"] = number(snapshot.rateDen);
+        root["grain_rate"] = picojson::value(std::move(rate));
+    }
     std::string error;
     auto book = json::parse(snapshot.layouts, error);
     root["layouts"] = error.empty() ? book : picojson::value();
@@ -159,6 +167,17 @@ std::optional<std::string> parseSnapshot(std::string const& body, MultiviewerSna
     auto const& obj = root.get<picojson::object>();
     MultiviewerSnapshot snapshot;
     snapshot.version = stringOf(obj, "version");
+    if (auto const it = obj.find("grain_rate"); it != obj.end() && it->second.is<picojson::object>())
+    {
+        auto const& rate = it->second.get<picojson::object>();
+        int const num = intOf(rate, "numerator");
+        int const den = intOf(rate, "denominator");
+        if (num > 0 && den > 0)
+        {
+            snapshot.rateNum = static_cast<std::uint32_t>(num);
+            snapshot.rateDen = static_cast<std::uint32_t>(den);
+        }
+    }
     if (auto const it = obj.find("layouts"); it != obj.end() && it->second.is<picojson::object>())
     {
         snapshot.layouts = it->second.serialize();
@@ -260,6 +279,10 @@ std::uint64_t MultiviewerFunction::grain_index() const
 
 std::pair<std::uint32_t, std::uint32_t> MultiviewerFunction::grain_rate() const
 {
+    if (hooks_.grainRate)
+    {
+        return hooks_.grainRate();
+    }
     auto const format = runtime_.headFormat(1);
     return {static_cast<std::uint32_t>(format.rateNum), static_cast<std::uint32_t>(format.rateDen)};
 }
@@ -268,6 +291,7 @@ MultiviewerSnapshot MultiviewerFunction::capture() const
 {
     MultiviewerSnapshot snapshot;
     snapshot.version = MV_VERSION;
+    std::tie(snapshot.rateNum, snapshot.rateDen) = grain_rate();
     snapshot.layouts = layouts_.json();
     for (int head = 1; head <= config_.outputs; ++head)
     {
@@ -332,6 +356,17 @@ mxl_handover::Loaded MultiviewerFunction::load(std::string const& body)
     }
     auto& warnings = loaded.warnings;
     std::lock_guard lock{control_};
+    // The grains are split by the old process's index: its rate, whatever this one's heads run.
+    if (snapshot.rateNum > 0 && snapshot.rateDen > 0 && hooks_.setGrainRate)
+    {
+        auto const mine = grain_rate();
+        if (mine.first != snapshot.rateNum || mine.second != snapshot.rateDen)
+        {
+            logInfo("handover_rate", {{"there", std::to_string(snapshot.rateNum) + "/" + std::to_string(snapshot.rateDen)},
+                                         {"here", std::to_string(mine.first) + "/" + std::to_string(mine.second)}});
+        }
+        hooks_.setGrainRate(snapshot.rateNum, snapshot.rateDen);
+    }
     // The layout book (presets of this version apply to it, as at a start).
     if (auto const problem = layouts_.replaceJson(snapshot.layouts))
     {
@@ -348,8 +383,11 @@ mxl_handover::Loaded MultiviewerFunction::load(std::string const& body)
         {
             try
             {
+                // The old one runs this head in another format than this one's configuration
+                // (changed at run time): the same format, so the same flows (a flow's id comes
+                // with its format). The head opens them before the standby is ready.
                 runtime_.setHeadFormat(head.head, parseVideoFormat(head.format));
-                warnings.push_back("head " + std::to_string(head.head) + ": format " + head.format + " (its flows open again)");
+                logInfo("handover_head_format", {{"head", std::to_string(head.head)}, {"format", head.format}});
             }
             catch (ConfigError const& ex)
             {

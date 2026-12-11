@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "app/runtime.hpp"
@@ -77,8 +78,13 @@ public:
     // warms (into nothing: no grain, no GPU copy, no preview) and tells it when it is ready. A
     // standby and a function that handed over don't save routes.json. Null: always writes.
     void setHandover(mxl_handover::Handover* handover);
-    // The grain head 1 is at (the handover's index).
+    // The grain head 1 is at, in the handover's index (its rate: handoverRate()).
     [[nodiscard]] std::uint64_t handoverIndex() const;
+    // The handover's grain rate: head 1's configured rate (what head 1 started with), not the
+    // format it runs now; a standby takes the old process's with the snapshot (setHandoverRate,
+    // before it writes), so both count the same grains whatever formats the heads run at.
+    [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> handoverRate() const;
+    void setHandoverRate(std::uint32_t numerator, std::uint32_t denominator);
     // The state is in: ready once every head drew warm frames and its overlay since now.
     void handoverWarmUp();
     // Sender labels of the routed inputs, and the same set again (a standby taking over).

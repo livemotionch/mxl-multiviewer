@@ -100,6 +100,25 @@ int main(int argc, char** argv)
             setenv("TZ", config.timezone.c_str(), 1);
         }
         tzset();
+        // Updates without interruption (Livemotion, src/app/handover.hpp), first thing, before
+        // any flow is opened: this process's presence (a shared lock on .mxl-handover.lock in
+        // MV_STATE_DIR, the instance's volume) for its whole run. With LM_HANDOVER=standby and
+        // another process of this instance running (it holds the lock, or, a version without the
+        // lock, writes any flow in the output domain, whatever its heads' formats), this one is a
+        // standby: it opens its flows but writes no grain, doesn't register in NMOS, doesn't save
+        // its state and refuses control until it is told to take over.
+        mxl_handover::logger() = [](bool warning, std::string const& message) {
+            if (warning)
+            {
+                mv::logWarn("handover", {{"message", message}});
+            }
+            else
+            {
+                mv::logInfo("handover", {{"message", message}});
+            }
+        };
+        mxl_handover::Presence presence;
+        mxl_handover::Handover handover{mxl_handover::Handover::start(config.stateDir, config.outputDomainDir, presence)};
         mv::logInfo("time_zone", {{"zone", mv::localZoneName()}, {"utc_offset_s", std::to_string(mv::utcOffsetSeconds())}});
 #if !defined(MV_WITH_NMOS)
         if (config.nmosEnable)
@@ -114,22 +133,6 @@ int main(int argc, char** argv)
             return 78;
         }
         mv::RuntimeModel runtime(config);
-        // Updates without interruption (Livemotion, src/app/handover.hpp): with LM_HANDOVER=standby
-        // and another process writing head 1's video flow, this one is a standby: it opens the
-        // same flows but writes no grain, doesn't register in NMOS, doesn't save its state and
-        // refuses control until it is told to take over.
-        mxl_handover::logger() = [](bool warning, std::string const& message) {
-            if (warning)
-            {
-                mv::logWarn("handover", {{"message", message}});
-            }
-            else
-            {
-                mv::logInfo("handover", {{"message", message}});
-            }
-        };
-        mxl_handover::Handover handover{
-            mxl_handover::Handover::at_start(config.outputDomainDir, mv::makeNmosIds(config.nmosSeed).videoFlow(1, runtime.headFormat(1).token()))};
         std::filesystem::create_directories(config.stateDir);
         if (!handover.is_standby())
         {
@@ -186,6 +189,8 @@ int main(int argc, char** argv)
         std::mutex control;
         mv::HandoverHooks hooks;
         hooks.grainIndex = [&engine] { return engine.handoverIndex(); };
+        hooks.grainRate = [&engine] { return engine.handoverRate(); };
+        hooks.setGrainRate = [&engine](std::uint32_t numerator, std::uint32_t denominator) { engine.setHandoverRate(numerator, denominator); };
         hooks.routes = [&engine] { return engine.routes(); };
         hooks.applyRoute = [&engine, &node](mv::RouteState const& route) {
             engine.setRoute(route.input, route.video, route.enable, route.domainId, route.flowId, route.senderId);

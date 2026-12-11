@@ -54,6 +54,10 @@ struct HandoverInputTally
 struct MultiviewerSnapshot
 {
     std::string version;
+    // The handover's grain rate there (the rate of its `index`, head 1's configured rate);
+    // 0/0 from a version before 1.5.1-lm.5 (then this process's own, from the same settings).
+    std::uint32_t rateNum = 0;
+    std::uint32_t rateDen = 0;
     // The layout book (layouts.json), JSON text.
     std::string layouts;
     std::vector<HandoverHead> heads;
@@ -73,8 +77,11 @@ std::optional<std::string> parseSnapshot(std::string const& json, MultiviewerSna
 // engine and the NMOS node in; tests fake them).
 struct HandoverHooks
 {
-    // The grain head 1 is at (the handover's grain index).
+    // The grain head 1 is at (the handover's grain index) and the rate that index counts in.
     std::function<std::uint64_t()> grainIndex;
+    std::function<std::pair<std::uint32_t, std::uint32_t>()> grainRate;
+    // Takes the old process's handover rate (a standby, before it writes).
+    std::function<void(std::uint32_t numerator, std::uint32_t denominator)> setGrainRate;
     std::function<std::vector<RouteState>()> routes;
     // Sets a route (engine and the receiver's IS-05 documents), without saving it.
     std::function<void(RouteState const&)> applyRoute;
