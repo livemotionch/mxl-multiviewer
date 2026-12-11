@@ -73,7 +73,7 @@ start_mv() { # name port mode
   $DOCKER run -d --name "${PREFIX}mv-$1" "${RUN[@]}" "${GPU[@]}" -v "$CFG/$1:/config" -p "127.0.0.1:$2:8110" \
     -e MXL_DOMAIN_SCAN_PATH=/mxg -e MV_OUTPUT_DOMAIN_DIR="/mxg/mv-$1" -e MV_BACKEND=cuda -e MV_GPU_FLOWS="$3" \
     -e MV_MAX_INPUTS=$((INPUTS + 2)) -e MV_ACTIVE_LAYOUT=3x3 -e MV_OVERLAY=none -e MV_PREVIEW_FPS=0 -e MV_AUDIO_CHANNELS=0 \
-    -e NMOS_ENABLE=false -e TSL_ENABLE=false -e NMOS_SEED="gfv-$1" -e LOG_LEVEL=info "$MV_IMAGE" >/dev/null
+    -e NMOS_ENABLE=false -e NMOS_SEED="gfv-$1" -e LOG_LEVEL=info "$MV_IMAGE" >/dev/null
 }
 echo "== multiviewer A (MV_GPU_FLOWS=auto) and B (off)"
 start_mv a "$PORT_A" auto

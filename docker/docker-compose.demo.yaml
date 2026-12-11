@@ -36,6 +36,5 @@ services:
       NMOS_REGISTRY_PORT: "3210"
       NMOS_PORT: "3262"
       WEB_PORT: "8110"
-      TSL_ENABLE: "false"
 volumes:
   mxl:

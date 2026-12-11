@@ -57,7 +57,6 @@ add_library(mv-core STATIC
     src/layout/geometry.cpp
     src/nmos/ids.cpp
     src/nmos/tally_link.cpp
-    src/control/tsl.cpp
     src/ops/metrics.cpp
     src/ops/httpserver.cpp
     src/ops/api.cpp
@@ -105,7 +104,6 @@ if(MV_BUILD_TESTS)
         tests/unit/test_layout.cpp
         tests/unit/test_media.cpp
         tests/unit/test_interlace.cpp
-        tests/unit/test_control.cpp
         tests/unit/test_image.cpp
         tests/unit/test_preview.cpp
         tests/unit/test_compose.cpp

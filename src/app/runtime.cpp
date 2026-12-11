@@ -88,16 +88,18 @@ bool is07Drives(InputView const& slot)
     return slot.is07Active[0] || slot.is07Active[1];
 }
 
+// The border colour: text tally, else RH, else LH. The lamps show LH and RH themselves.
+int borderTally(int lh, int rh, int text)
+{
+    return text != 0 ? text : rh != 0 ? rh : lh;
+}
+
 void applyColours(InputView& slot, int lh, int rh, int text, char const* path)
 {
-    TallyUpdate update;
-    update.lh = lh;
-    update.rh = rh;
-    update.text = text;
-    slot.tally = effectiveTally(update);
-    slot.tslLh = lh;
-    slot.tslRh = rh;
-    slot.tslTextTally = text;
+    slot.tally = borderTally(lh, rh, text);
+    slot.lhTally = lh;
+    slot.rhTally = rh;
+    slot.textTally = text;
     slot.tallyProgram = hasRed(rh);
     slot.tallyPreview = hasGreen(lh);
     slot.tallyLink = "none";
@@ -109,21 +111,6 @@ std::string tallyStateJson(InputView const& view)
 {
     return std::string("{\"program\":") + (view.tallyProgram ? "true" : "false") + ",\"preview\":" + (view.tallyPreview ? "true" : "false") +
            ",\"link\":\"" + view.tallyLink + "\",\"path\":\"" + view.tallyPath + "\"}";
-}
-
-void RuntimeModel::setTally(int input, TallyUpdate const& update)
-{
-    std::lock_guard lock{mutex_};
-    if (input >= 1 && input <= static_cast<int>(inputs_.size()))
-    {
-        auto& slot = inputs_[static_cast<std::size_t>(input - 1)];
-        slot.tslText = update.textValue;
-        if (is07Drives(slot))
-        {
-            return;
-        }
-        applyColours(slot, update.lh, update.rh, update.text, "tsl");
-    }
 }
 
 bool RuntimeModel::setTallyColours(int input, int lh, int rh, int text)
@@ -156,7 +143,7 @@ void RuntimeModel::setIs07Tally(int input, bool program, bool active, bool value
     slot.is07Lost[k] = active && lost;
     if (!is07Drives(slot))
     {
-        // Both deactivated: off until TSL or PUT sets the input again.
+        // Both deactivated: off until PUT sets the input again.
         applyColours(slot, 0, 0, 0, "none");
         return;
     }
@@ -178,10 +165,9 @@ TallyHold RuntimeModel::tallyHold(int input) const
         return hold;
     }
     auto const& slot = inputs_[static_cast<std::size_t>(input - 1)];
-    hold.text = slot.tslText;
-    hold.lh = slot.tslLh;
-    hold.rh = slot.tslRh;
-    hold.textTally = slot.tslTextTally;
+    hold.lh = slot.lhTally;
+    hold.rh = slot.rhTally;
+    hold.textTally = slot.textTally;
     hold.path = slot.tallyPath;
     hold.is07Active = slot.is07Active;
     hold.is07Value = slot.is07Value;
@@ -198,14 +184,21 @@ void RuntimeModel::restoreTally(int input, TallyHold const& hold)
             return;
         }
         auto& slot = inputs_[static_cast<std::size_t>(input - 1)];
-        slot.tslText = hold.text;
         if (!(hold.is07Active[0] || hold.is07Active[1]))
         {
             slot.is07Active = {};
             slot.is07Value = {};
             slot.is07Lost = {};
-            char const* path = hold.path == "tsl" ? "tsl" : hold.path == "api" ? "api" : "none";
-            applyColours(slot, hold.lh, hold.rh, hold.textTally, path);
+            // Only colours PUT /api/v1/tally set carry over. A 1.5.1-lm.5 snapshot may hold
+            // TSL tally (`path` "tsl"): this version has no TSL, so such an input starts off.
+            if (hold.path == "api")
+            {
+                applyColours(slot, hold.lh, hold.rh, hold.textTally, "api");
+            }
+            else
+            {
+                applyColours(slot, 0, 0, 0, "none");
+            }
             return;
         }
     }

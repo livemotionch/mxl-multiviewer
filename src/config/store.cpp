@@ -103,6 +103,11 @@ void ConfigStore::loadFile()
     file_.clear();
     for (auto const& [key, value] : raw)
     {
+        // TSL_* of 1.5.1-lm.5 and older: not loaded, so the next write leaves them out.
+        if (retiredSetting(key))
+        {
+            continue;
+        }
         file_[canonicalSetting(key)] = value;
     }
 }
@@ -236,6 +241,11 @@ std::map<std::string, std::string> ConfigStore::mergedFile(std::map<std::string,
     for (auto const& [key, value] : changes)
     {
         auto const name = canonicalSetting(key);
+        if (retiredSetting(name))
+        {
+            // An export of 1.5.1-lm.5 and older imported again: its TSL_* are ignored.
+            continue;
+        }
         if (!knownSetting(name))
         {
             throw ConfigError("unknown config key " + key);
@@ -276,6 +286,10 @@ std::variant<ConfigStore::UpdateResult, std::string> ConfigStore::update(std::ma
         {
             (void)value;
             auto const name = canonicalSetting(key);
+            if (retiredSetting(name))
+            {
+                continue;
+            }
             result.changedKeys.push_back(name);
             for (auto const& def : settingSchema())
             {

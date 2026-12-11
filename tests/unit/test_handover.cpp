@@ -136,11 +136,10 @@ TEST_CASE("handover snapshot: JSON round trip")
     a.layouts = R"({"active":"2x2","layouts":[]})";
     a.heads = {HandoverHead{1, "quad", "none", 3, 2, "1920x1080p50"}, HandoverHead{2, "2x2", "burned", 0, 16, "1280x720p50"}};
     TallyHold tally;
-    tally.text = "Kamera 1 \xc3\xa4";
     tally.lh = 2;
     tally.rh = 1;
     tally.textTally = 3;
-    tally.path = "tsl";
+    tally.path = "api";
     TallyHold is07;
     is07.is07Active = {true, true};
     is07.is07Value = {true, false};
@@ -188,12 +187,7 @@ TEST_CASE("handover: freeze, load, release, activate, register between two proce
     a.runtime.setHeadLayout(1, "show");
     a.runtime.setHeadOverlay(2, "none");
     a.runtime.setHeadAudio(1, 3, a.runtime.headAudioChannels(1));
-    TallyUpdate tsl;
-    tsl.lh = 2;
-    tsl.rh = 1;
-    tsl.text = 1;
-    tsl.textValue = "Kamera 1";
-    a.runtime.setTally(1, tsl);
+    CHECK(a.runtime.setTallyColours(1, 2, 1, 1));
     a.runtime.setIs07Tally(2, true, true, true, false);
     a.routes = {RouteState{1, true, true, "dom", "flow-1", "sender-1"}, RouteState{2, true, true, "dom", "flow-2", ""}};
     a.labels = {SenderLabelState{1, "sender-1", "CAM 1"}};
@@ -236,11 +230,11 @@ TEST_CASE("handover: freeze, load, release, activate, register between two proce
         CHECK(b.runtime.tallyHold(input) == a.runtime.tallyHold(input));
     }
     auto const inputs = b.runtime.inputs();
-    CHECK(inputs[0].tslText == "Kamera 1");
+    CHECK(inputs[0].tallyPath == "api");
     CHECK(inputs[0].tally == a.runtime.inputs()[0].tally);
     CHECK(inputs[1].tallyPath == "is07");
     CHECK(inputs[1].tallyProgram);
-    CHECK(inputs[1].tslRh == 1);
+    CHECK(inputs[1].rhTally == 1);
     CHECK(b.labels == a.labels);
     CHECK(parsed(b.restoredTally) == parsed(a.tally));
     // Routes: A's, and B's route of input 4 cleared.
@@ -347,11 +341,7 @@ TEST_CASE("handover: tally hold round trip on the runtime")
     auto const cfg = configOf();
     RuntimeModel a(cfg);
     RuntimeModel b(cfg);
-    TallyUpdate tsl;
-    tsl.lh = 3;
-    tsl.text = 2;
-    tsl.textValue = "PTZ";
-    a.setTally(1, tsl);
+    CHECK(a.setTallyColours(1, 3, 0, 2));
     CHECK(a.setTallyColours(3, 0, 1, 0));
     a.setIs07Tally(2, false, true, true, false);
     a.setIs07Tally(4, true, true, false, true);
@@ -363,17 +353,69 @@ TEST_CASE("handover: tally hold round trip on the runtime")
     auto const ib = b.inputs();
     for (std::size_t i = 0; i < 4; ++i)
     {
-        CHECK(ib[i].tslText == ia[i].tslText);
         CHECK(ib[i].tally == ia[i].tally);
-        CHECK(ib[i].tslLh == ia[i].tslLh);
-        CHECK(ib[i].tslRh == ia[i].tslRh);
-        CHECK(ib[i].tslTextTally == ia[i].tslTextTally);
+        CHECK(ib[i].lhTally == ia[i].lhTally);
+        CHECK(ib[i].rhTally == ia[i].rhTally);
+        CHECK(ib[i].textTally == ia[i].textTally);
         CHECK(ib[i].tallyLink == ia[i].tallyLink);
         CHECK(ib[i].tallyPath == ia[i].tallyPath);
         CHECK(b.tallyHold(static_cast<int>(i) + 1) == a.tallyHold(static_cast<int>(i) + 1));
     }
     CHECK(ib[3].tallyLink == "lost");
-    CHECK(ib[1].tslLh == 2);
+    CHECK(ib[1].lhTally == 2);
+    CHECK(ib[0].tally == 2);
+}
+
+TEST_CASE("handover: a 1.5.1-lm.5 snapshot with TSL tally and a TSL caption loads; the TSL part is ignored")
+{
+    // As 1.5.1-lm.5 freezes: per input the TSL label (`text`) and TSL colours (`path` "tsl"),
+    // a tile whose caption came from TSL.
+    Process b(mxl_handover::Start::standby);
+    std::string const snapshot = R"({"version":"1.5.1-lm.5","grain_rate":{"numerator":50,"denominator":1},
+      "layouts":{"version":1,"active":"tsl-wall","preset_revision":2,"heads":{"1":"tsl-wall"},"start_layouts":{},"layouts":[{"version":1,"name":"tsl-wall","tiles":[
+        {"id":"a","input":1,"rect":{"x":0,"y":0,"w":0.5,"h":0.5},"umd_source":"tsl"},
+        {"id":"b","input":2,"rect":{"x":0.5,"y":0,"w":0.5,"h":0.5},"umd_source":"tsl","umd_text":"Fallback"}]}]},
+      "heads":[{"head":1,"layout":"tsl-wall","overlay":"burned","audio_follow":0,"audio_channels":2,"format":""},
+               {"head":2,"layout":"tsl-wall","overlay":"burned","audio_follow":0,"audio_channels":2,"format":""}],
+      "tally":[{"input":1,"text":"Kamera 1","lh":2,"rh":1,"text_tally":3,"path":"tsl","is07_active":[false,false],"is07_value":[false,false],"is07_lost":[false,false]},
+               {"input":2,"text":"TSL label","lh":0,"rh":1,"text_tally":0,"path":"api","is07_active":[false,false],"is07_value":[false,false],"is07_lost":[false,false]},
+               {"input":3,"text":"PTZ","lh":0,"rh":0,"text_tally":0,"path":"is07","is07_active":[true,false],"is07_value":[true,false],"is07_lost":[false,false]}],
+      "labels":[],"routes":[],"tally_connections":[]})";
+    // Colours the standby had of its own before: the load leaves none on input 1.
+    CHECK(b.runtime.setTallyColours(1, 3, 3, 3));
+    auto const loaded = b.post("/load", snapshot);
+    REQUIRE(loaded.status == 200);
+    CHECK(parsed(loaded.body).get("warnings").get<picojson::array>().empty());
+    auto const inputs = b.runtime.inputs();
+    // TSL colours: ignored, the input off.
+    CHECK(inputs[0].tally == 0);
+    CHECK(inputs[0].lhTally == 0);
+    CHECK(inputs[0].rhTally == 0);
+    CHECK(inputs[0].textTally == 0);
+    CHECK(inputs[0].tallyPath == "none");
+    // PUT colours carry over; the TSL label of that input is ignored.
+    CHECK(inputs[1].tallyPath == "api");
+    CHECK(inputs[1].rhTally == 1);
+    CHECK(inputs[1].tally == 1);
+    // IS-07 as before.
+    CHECK(inputs[2].tallyPath == "is07");
+    CHECK(inputs[2].tallyProgram);
+    // The TSL caption is fixed text now: the tile's text, else MV In <n>.
+    auto const wall = b.layouts.layout("tsl-wall");
+    REQUIRE(wall);
+    REQUIRE(wall->tiles.size() == 2);
+    CHECK(wall->tiles[0].umdSource == UmdSource::Manual);
+    CHECK(wall->tiles[0].umdText == "MV In 1");
+    CHECK(wall->tiles[1].umdSource == UmdSource::Manual);
+    CHECK(wall->tiles[1].umdText == "Fallback");
+    CHECK(b.runtime.headLayout(1) == "tsl-wall");
+    // The new snapshot has no TSL label.
+    auto const again = snapshotJson([&] {
+        MultiviewerSnapshot s;
+        REQUIRE_FALSE(parseSnapshot(snapshot, s));
+        return s;
+    }());
+    CHECK(again.find("\"text\"") == std::string::npos);
 }
 
 TEST_CASE("handover: the old one's heads run other formats than configured; the standby takes them and its rate")

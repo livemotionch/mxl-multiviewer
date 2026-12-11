@@ -342,8 +342,8 @@ HttpResponse Api::handle(HttpRequest const& request)
             }
             auto const& input = inputs[i];
             out << "{\"index\":" << input.index << ",\"video\":" << legJson(input.video) << ",\"audio\":" << legJson(input.audio) << ",\"tally\":" << input.tally
-                << ",\"tsl_text\":" << quote(input.tslText) << ",\"tsl_lh\":" << input.tslLh << ",\"tsl_rh\":" << input.tslRh
-                << ",\"tsl_text_tally\":" << input.tslTextTally << ",\"tally_state\":" << tallyStateJson(input) << ",\"ppm_dbfs\":[";
+                << ",\"tally_colours\":{\"lh\":" << input.lhTally << ",\"rh\":" << input.rhTally << ",\"text\":" << input.textTally
+                << "},\"tally_state\":" << tallyStateJson(input) << ",\"ppm_dbfs\":[";
             numbers(out, input.ppmDbfs);
             out << "],\"hold_dbfs\":[";
             numbers(out, input.holdDbfs);
@@ -589,7 +589,7 @@ HttpResponse Api::handle(HttpRequest const& request)
     }
     if (path == "/api/v1/tally" && request.method == "PUT")
     {
-        // §7: tally colours by input, from a controller that does not speak TSL (the label text stays).
+        // §7: tally colours by input (the stack's tally without IS-07).
         std::vector<TallyColours> colours;
         if (auto const problem = parseTallyBody(request.body, config_.maxInputs, colours))
         {

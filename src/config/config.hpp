@@ -109,12 +109,6 @@ struct Config
     std::map<std::string, std::vector<std::string>> nmosTags;
     bool webEnable = true;
     int webPort = 8110;
-    bool tslEnable = true;
-    int tslUdpPort = 8910;
-    int tslTcpPort = 8911;
-    bool tslV31 = false;
-    int tslScreen = -1;
-    std::string tslMap;
     std::string logLevel = "info";
     std::string logFormat = "json";
     int shutdownTimeoutS = 10;
@@ -132,6 +126,9 @@ std::vector<SettingDef> const& settingSchema();
 // Maps platform aliases onto the canonical key. Unknown names are returned unchanged.
 std::string canonicalSetting(std::string const& key);
 bool knownSetting(std::string const& key);
+// Settings of older versions that this one no longer has (TSL_*, 1.5.1-lm.6): ignored in the
+// environment, a config file and PUT /api/v1/config, and dropped from the file on its next write.
+bool retiredSetting(std::string const& key);
 
 VideoFormat parseVideoFormat(std::string const& token);
 std::string formatLabel(int width, int height, int rateNum, int rateDen, bool interlaced);

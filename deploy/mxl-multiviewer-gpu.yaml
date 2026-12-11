@@ -26,8 +26,6 @@ data:
   NMOS_REGISTRY_PORT: "3210"
   NMOS_PORT: "3262"
   WEB_PORT: "8110"
-  TSL_UDP_PORT: "8910"
-  TSL_TCP_PORT: "8911"
   SHUTDOWN_TIMEOUT_S: "10"
 ---
 apiVersion: apps/v1

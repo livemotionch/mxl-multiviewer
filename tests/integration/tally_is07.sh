@@ -2,10 +2,10 @@
 # IS-07 tally (Livemotion, SPECIFICATION.md §4.4 and §7): input 1's tally receivers as the stack's
 # orchestrator connects them. The receivers' IS-04 and IS-05 resources are the contract's; an IS-05
 # activation subscribes to a fake IS-07 WebSocket source (fake_is07_source.py); Program puts the
-# right lamp red and Preview the left lamp green on the output and into GET /api/v1/inputs; TSL and
-# PUT /api/v1/tally are ignored for the input meanwhile; the source going away (closed, or silent
+# right lamp red and Preview the left lamp green on the output and into GET /api/v1/inputs;
+# PUT /api/v1/tally is ignored for the input meanwhile; the source going away (closed, or silent
 # for 12 s) turns the lamps off with TALLY LOST, and its return brings the state back; deactivation
-# gives the input back to TSL/PUT.
+# gives the input back to PUT.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -18,7 +18,6 @@ NMOS_PORT=13362
 REG_PORT=13310
 WS_PORT=17105
 CTL_PORT=17106
-TSL_PORT=18920
 
 if [[ ! -x "$BIN" || ! -x "$WRITER" || ! -x "$SAMPLE" ]]; then
   echo "missing binaries (pass mxl-multiviewer mxl-mv-writer mxl-mv-sample)" >&2
@@ -63,9 +62,6 @@ MV_BACKEND=cpu \
 MV_MAX_INPUTS=2 \
 MV_OUTPUT_FORMAT=192x108p50 \
 MV_AUDIO_CHANNELS=0 \
-TSL_ENABLE=true \
-TSL_UDP_PORT="$TSL_PORT" \
-TSL_TCP_PORT="$((TSL_PORT + 1))" \
 NMOS_ENABLE=true \
 NMOS_REGISTRY_ADDRESS=127.0.0.1 \
 NMOS_REGISTRY_PORT="$REG_PORT" \
@@ -83,7 +79,7 @@ fail() {
   echo "--- multiviewer log" >&2
   grep -E 'tally|nmos|error' "$WORK/mv.log" | tail -40 >&2 || true
   echo "--- inputs" >&2
-  api /api/v1/inputs | python3 -c 'import json,sys; [print(i["index"], i["tally_state"], i["tsl_lh"], i["tsl_rh"]) for i in json.load(sys.stdin)["inputs"]]' >&2 || true
+  api /api/v1/inputs | python3 -c 'import json,sys; [print(i["index"], i["tally_state"], i["tally_colours"]) for i in json.load(sys.stdin)["inputs"]]' >&2 || true
   echo "--- fake source" >&2
   curl -sf "http://127.0.0.1:${CTL_PORT}/log" >&2 || true
   exit 1
@@ -152,19 +148,13 @@ wait_for() { # $1 expected "program preview link path", $2 lh expectation (red|g
 lamp() { case "$2" in red) near "$1" 367 ;; green) near "$1" 485 ;; off) (( $1 < 150 )) ;; esac; }
 lost_caption() { local y; y="$(sample 66 80)"; (( y > 450 )); }
 
-send_tsl() { # input 1 (display 0): RH red, LH green (as the stack sends Program and Preview)
-  python3 - "$TSL_PORT" <<'PY'
-import socket, struct, sys
-text = b"TSL"
-display = struct.pack("<HHH", 0, 1 | (2 << 4), len(text)) + text
-body = struct.pack("<BBH", 0, 0x00, 0) + display
-socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(struct.pack("<H", len(body)) + body, ("127.0.0.1", int(sys.argv[1])))
-PY
+put_tally() { # input 1: RH red, LH green (as the stack sends Program and Preview without IS-07)
+  curl -sf -X PUT -H 'Content-Type: application/json' -d '{"inputs":[{"input":1,"lh":2,"rh":1}]}' "http://127.0.0.1:${WEB_PORT}/api/v1/tally" >/dev/null
 }
 
-# Before IS-07: TSL drives the lamps (path tsl).
-for _ in 1 2 3; do send_tsl; sleep 0.1; done
-wait_for "true true none tsl" green red
+# Before IS-07: PUT drives the lamps (path api).
+put_tally
+wait_for "true true none api" green red
 
 patch() { # receiver, sender, source, enable
   local params
@@ -191,8 +181,7 @@ curl -sf "http://127.0.0.1:${CTL_PORT}/log" | python3 -c "import json,sys; s=jso
 curl -sf "$NODE/node/v1.3/receivers/$PGM" | python3 -c "import json,sys; s=json.load(sys.stdin)['subscription']; assert s=={'sender_id':'$SND_PGM','active':True}, s" \
   || fail "IS-04 subscription not updated"
 
-# TSL and PUT /api/v1/tally are ignored for the input now.
-for _ in 1 2 3; do send_tsl; sleep 0.1; done
+# PUT /api/v1/tally is ignored for the input now.
 IGNORED="$(curl -sf -X PUT -H 'Content-Type: application/json' -d '{"inputs":[{"input":1,"lh":1,"rh":2},{"input":2,"rh":1}]}' "http://127.0.0.1:${WEB_PORT}/api/v1/tally")"
 python3 -c 'import json,sys; assert json.loads(sys.argv[1])["ignored"] == [1], sys.argv[1]' "$IGNORED" || fail "PUT /api/v1/tally not ignored: $IGNORED"
 wait_for "true false ok is07" off red
@@ -225,11 +214,11 @@ wait_for "true true ok is07" green red 15
 # The latency metric.
 api /metrics | grep -q '^mxl_multiviewer_tally_latency_seconds_count{input="1"} ' || fail "no tally_latency_seconds on /metrics"
 
-# Deactivated: off, link none; TSL drives the input again.
+# Deactivated: off, link none; PUT drives the input again.
 patch "$PGM" "" "" false
 patch "$PVW" "" "" false
 wait_for "false false none none" off off
-for _ in 1 2 3; do send_tsl; sleep 0.1; done
-wait_for "true true none tsl" green red
+put_tally
+wait_for "true true none api" green red
 
 echo "IS-07 tally: ok"

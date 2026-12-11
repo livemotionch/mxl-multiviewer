@@ -34,7 +34,7 @@ function tallyOf(input) {
   const on = [t.program && "PGM", t.preview && "PVW"].filter(Boolean).join(" + ");
   return { text: on || "off", kind: t.program ? "bad" : t.preview ? "ok" : "neutral" };
 }
-const PATHS = { is07: "IS-07", tsl: "TSL", api: "API", none: "" };
+const PATHS = { is07: "IS-07", api: "API", none: "" };
 const db = (v) => (v > -100 ? v.toFixed(1) : "-inf");
 </script>
 

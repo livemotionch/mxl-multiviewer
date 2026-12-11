@@ -28,11 +28,12 @@ enum class ScaleMode
     Fit,
     Fill
 };
+// Livemotion 1.5.1-lm.6: no `tsl` (the stack sends the label in the layout); a layout that
+// still says `tsl` loads as `manual` (§6.2).
 enum class UmdSource
 {
     Is04,
-    Manual,
-    Tsl
+    Manual
 };
 // The caption (UMD) bar lies at the top or bottom edge, always inside the tile's rectangle;
 // `umd_overlay` says whether it lies over the picture or has its own strip (§6.2).

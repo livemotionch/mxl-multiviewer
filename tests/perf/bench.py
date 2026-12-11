@@ -111,7 +111,7 @@ def main():
         "NMOS_ENABLE": "true", "NMOS_DNS_SD": "false", "NMOS_HOST_ADDRESS": HOST,
         "NMOS_REGISTRY_ADDRESS": "127.0.0.1", "NMOS_REGISTRY_PORT": "23210",
         "NMOS_QUERY_ADDRESS": "127.0.0.1", "NMOS_QUERY_PORT": "23210", "NMOS_PORT": "23262",
-        "NMOS_SEED": "mvbench-mv", "WEB_PORT": str(WEB), "TSL_ENABLE": "false", "LOG_LEVEL": "warn",
+        "NMOS_SEED": "mvbench-mv", "WEB_PORT": str(WEB), "LOG_LEVEL": "warn",
         "MV_PREVIEW_MODE": "webrtc" if a.preview == "webrtc" else "jpeg",
     }
     if a.preview == "off":

@@ -199,7 +199,7 @@ TEST_CASE("tally link: the source node shutting down is lost")
     CHECK_FALSE(table.state(2, Kind::Program).value);
 }
 
-TEST_CASE("IS-07 tally drives the lamps: Program right red, Preview left green; TSL and PUT ignored meanwhile")
+TEST_CASE("IS-07 tally drives the lamps: Program right red, Preview left green; PUT ignored meanwhile")
 {
     mv::Config config;
     config.maxInputs = 4;
@@ -218,54 +218,49 @@ TEST_CASE("IS-07 tally drives the lamps: Program right red, Preview left green; 
 
     // IS-07 activated (off until the state comes), then Program on.
     runtime.setIs07Tally(1, true, true, false, false);
-    CHECK(view(1).tslRh == 0);
-    CHECK(view(1).tslLh == 0);
+    CHECK(view(1).rhTally == 0);
+    CHECK(view(1).lhTally == 0);
     CHECK(view(1).tallyPath == "is07");
     CHECK(view(1).tallyLink == "ok");
     runtime.setIs07Tally(1, true, true, true, false);
-    CHECK(view(1).tslRh == 1);
-    CHECK(view(1).tslLh == 0);
+    CHECK(view(1).rhTally == 1);
+    CHECK(view(1).lhTally == 0);
     CHECK(view(1).tally == 1);
-    CHECK(view(1).tslTextTally == 0);
+    CHECK(view(1).textTally == 0);
     CHECK(mv::tallyStateJson(view(1)) == R"({"program":true,"preview":false,"link":"ok","path":"is07"})");
 
     // Preview on as well: left lamp green, border still red (RH).
     runtime.setIs07Tally(1, false, true, true, false);
-    CHECK(view(1).tslLh == 2);
-    CHECK(view(1).tslRh == 1);
+    CHECK(view(1).lhTally == 2);
+    CHECK(view(1).rhTally == 1);
     CHECK(view(1).tally == 1);
 
-    // TSL and PUT for this input are ignored; the TSL label text still applies.
-    mv::TallyUpdate tsl;
-    tsl.lh = 0;
-    tsl.rh = 0;
-    tsl.text = 3;
-    tsl.textValue = "CAM 1";
-    runtime.setTally(1, tsl);
-    CHECK(view(1).tslRh == 1);
-    CHECK(view(1).tslTextTally == 0);
-    CHECK(view(1).tslText == "CAM 1");
-    CHECK_FALSE(runtime.setTallyColours(1, 0, 0, 0));
-    CHECK(view(1).tslRh == 1);
+    // PUT for this input is ignored.
+    CHECK_FALSE(runtime.setTallyColours(1, 0, 0, 3));
+    CHECK(view(1).rhTally == 1);
+    CHECK(view(1).textTally == 0);
     CHECK(view(1).tallyPath == "is07");
-    // Other inputs still take TSL.
-    tsl.rh = 1;
-    runtime.setTally(2, tsl);
-    CHECK(view(2).tslRh == 1);
-    CHECK(view(2).tallyPath == "tsl");
+    // Other inputs still take PUT; the border is the text tally, else RH, else LH.
+    CHECK(runtime.setTallyColours(2, 2, 1, 3));
+    CHECK(view(2).tally == 3);
+    CHECK(runtime.setTallyColours(2, 2, 1, 0));
+    CHECK(view(2).tally == 1);
+    CHECK(runtime.setTallyColours(2, 2, 0, 0));
+    CHECK(view(2).tally == 2);
+    CHECK(view(2).tallyPath == "api");
 
-    // Lost: lamps and border off, link lost (TALLY LOST), path stays is07, TSL still ignored.
+    // Lost: lamps and border off, link lost (TALLY LOST), path stays is07, PUT still ignored.
     runtime.setIs07Tally(1, true, true, false, true);
-    CHECK(view(1).tslRh == 0);
-    CHECK(view(1).tslLh == 0);
+    CHECK(view(1).rhTally == 0);
+    CHECK(view(1).lhTally == 0);
     CHECK(view(1).tally == 0);
     CHECK(mv::tallyStateJson(view(1)) == R"({"program":false,"preview":false,"link":"lost","path":"is07"})");
     CHECK_FALSE(runtime.setTallyColours(1, 2, 1, 0));
 
     // Back: the state again.
     runtime.setIs07Tally(1, true, true, true, false);
-    CHECK(view(1).tslRh == 1);
-    CHECK(view(1).tslLh == 2);
+    CHECK(view(1).rhTally == 1);
+    CHECK(view(1).lhTally == 2);
     CHECK(view(1).tallyLink == "ok");
 
     // Both deactivated: off, link none; PUT applies again.
@@ -273,7 +268,7 @@ TEST_CASE("IS-07 tally drives the lamps: Program right red, Preview left green; 
     CHECK(view(1).tallyPath == "is07");
     runtime.setIs07Tally(1, false, false, false, false);
     CHECK(mv::tallyStateJson(view(1)) == R"({"program":false,"preview":false,"link":"none","path":"none"})");
-    CHECK(view(1).tslLh == 0);
+    CHECK(view(1).lhTally == 0);
     CHECK(runtime.setTallyColours(1, 0, 1, 0));
-    CHECK(view(1).tslRh == 1);
+    CHECK(view(1).rhTally == 1);
 }

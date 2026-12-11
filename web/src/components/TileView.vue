@@ -19,7 +19,6 @@ const caption = computed(() => {
   const t = props.tile;
   const name = `MV In ${t.input}`;
   if (t.umd_source === "manual") return t.umd_text || "(empty caption)";
-  if (t.umd_source === "tsl") return input.value?.tsl_text || t.umd_text || name;
   return input.value?.video?.label || t.umd_text || name;
 });
 

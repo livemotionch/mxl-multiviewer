@@ -8,7 +8,6 @@
 #include <vector>
 
 #include "config/config.hpp"
-#include "control/tsl.hpp"
 
 namespace mv
 {
@@ -70,17 +69,16 @@ struct InputView
     bool alarmFormat = false;
     // Wall-clock milliseconds since the Unix epoch when each alarm became active, 0 when it is not.
     std::array<std::int64_t, kAlarmCount> alarmSinceMs{};
-    // TSL (§7): the label text, the border colour (text, else RH, else LH), and the three
-    // tally fields as received. 0 off, 1 red, 2 green, 3 amber.
-    std::string tslText;
+    // Tally (§7): the border colour (text, else RH, else LH) and the three tally colours as
+    // set by PUT /api/v1/tally or IS-07. 0 off, 1 red, 2 green, 3 amber.
     int tally = 0;
-    int tslLh = 0;
-    int tslRh = 0;
-    int tslTextTally = 0;
+    int lhTally = 0;
+    int rhTally = 0;
+    int textTally = 0;
     // Livemotion: the tally the lamps show, by where it comes from (§7): IS-07 receivers
-    // while either is activated (TSL and PUT /api/v1/tally are then ignored for the input),
-    // else TSL or PUT. `tallyLink` is the IS-07 link: "ok", "lost" (lamps off, TALLY LOST)
-    // or "none" (not activated). `tallyPath`: "is07", "tsl", "api" or "none".
+    // while either is activated (PUT /api/v1/tally is then ignored for the input), else PUT.
+    // `tallyLink` is the IS-07 link: "ok", "lost" (lamps off, TALLY LOST) or "none" (not
+    // activated). `tallyPath`: "is07", "api" or "none".
     bool tallyProgram = false;
     bool tallyPreview = false;
     std::string tallyLink = "none";
@@ -94,12 +92,11 @@ struct InputView
 // `"tally_state": {...}` of an input (§8.2).
 std::string tallyStateJson(InputView const& view);
 
-// Livemotion (handover): what an input's tally is, by where it came from: the TSL label text,
-// the colours TSL or PUT /api/v1/tally set (`path` "tsl", "api" or "none"), and per IS-07
-// receiver (0 Program, 1 Preview) activated, value and link lost.
+// Livemotion (handover): what an input's tally is, by where it came from: the colours
+// PUT /api/v1/tally set (`path` "api" or "none"), and per IS-07 receiver (0 Program,
+// 1 Preview) activated, value and link lost.
 struct TallyHold
 {
-    std::string text;
     int lh = 0;
     int rh = 0;
     int textTally = 0;
@@ -146,8 +143,6 @@ public:
     // the audio reader owns `audio`, the meters, and the silence and clip alarms.
     void setInputVideo(InputView const& view);
     void setInputAudio(InputView const& view);
-    // TSL: the label text always; the colours unless IS-07 drives the input.
-    void setTally(int input, TallyUpdate const& update);
     // One IS-07 tally receiver of an input changed (value or link; `active` false: it was
     // deactivated). Program is the right lamp red, Preview the left lamp green; lost or
     // deactivated is off.
@@ -175,8 +170,8 @@ public:
     void setHeadAudio(int index, int follow, int channels);
     void setHeadOverlay(int index, std::string overlay);
     void setFeedClients(int index, int clients);
-    // Only the colours of the TSL state (§7, PUT /api/v1/tally): the label text stays.
-    // False (nothing changes) while IS-07 drives the input.
+    // The tally colours of an input (§7, PUT /api/v1/tally). False (nothing changes) while
+    // IS-07 drives the input.
     bool setTallyColours(int input, int lh, int rh, int text);
     // Livemotion (handover): an input's tally as it is, and the same set again on another
     // process (the lamps, border and caption as the running one draws them).

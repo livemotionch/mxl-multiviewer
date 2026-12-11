@@ -113,7 +113,6 @@ std::string snapshotJson(MultiviewerSnapshot const& snapshot)
     {
         picojson::object item;
         item["input"] = number(entry.input);
-        item["text"] = text(entry.tally.text);
         item["lh"] = number(entry.tally.lh);
         item["rh"] = number(entry.tally.rh);
         item["text_tally"] = number(entry.tally.textTally);
@@ -216,7 +215,8 @@ std::optional<std::string> parseSnapshot(std::string const& body, MultiviewerSna
             auto const& item = value.get<picojson::object>();
             HandoverInputTally entry;
             entry.input = intOf(item, "input", 0);
-            entry.tally.text = stringOf(item, "text");
+            // 1.5.1-lm.5 also sends the TSL label (`text`) and TSL colours (`path` "tsl"):
+            // ignored (RuntimeModel::restoreTally).
             entry.tally.lh = intOf(item, "lh");
             entry.tally.rh = intOf(item, "rh");
             entry.tally.textTally = intOf(item, "text_tally");
@@ -457,7 +457,7 @@ mxl_handover::Loaded MultiviewerFunction::load(std::string const& body)
         }
     }
     // After the tally receivers: what they showed there (their sources send the state again).
-    // Inputs without tally there keep what this process has (TSL to its own port).
+    // Inputs without tally there keep what this process has.
     for (auto const& entry : snapshot.tally)
     {
         if (entry.input >= 1 && entry.input <= config_.maxInputs)

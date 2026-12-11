@@ -145,34 +145,6 @@ std::optional<std::pair<int, int>> parseRate(std::string const& token)
     return std::pair<int, int>{static_cast<int>(num), 1};
 }
 
-void validateMap(std::string const& text, int maxInputs)
-{
-    if (text.empty())
-    {
-        return;
-    }
-    std::stringstream stream(text);
-    std::string item;
-    while (std::getline(stream, item, ','))
-    {
-        if (item.empty())
-        {
-            throw ConfigError("TSL_MAP contains an empty entry");
-        }
-        auto const colon = item.find(':');
-        if (colon == std::string::npos)
-        {
-            throw ConfigError("TSL_MAP entries must look like display:input");
-        }
-        long display = 0;
-        long input = 0;
-        if (!parseInt(item.substr(0, colon), display) || !parseInt(item.substr(colon + 1), input) || display < 0 || input < 1 || input > maxInputs)
-        {
-            throw ConfigError("TSL_MAP entry is out of range");
-        }
-    }
-}
-
 // Empty, or an absolute URL of one of `schemes` with a host, an optional port, and no path other
 // than "/", no credentials, query, or fragment. A trailing slash is removed.
 std::string normalizeBaseUrl(std::string const& key, std::string const& value, std::vector<std::string> const& schemes)
@@ -233,11 +205,6 @@ void checkPorts(Config const& cfg)
     {
         ports.push_back({"NMOS_PORT", cfg.nmosPort});
         ports.push_back({"NMOS_PORT+1", cfg.nmosPort + 1});
-    }
-    if (cfg.tslEnable)
-    {
-        ports.push_back({"TSL_UDP_PORT", cfg.tslUdpPort});
-        ports.push_back({"TSL_TCP_PORT", cfg.tslTcpPort});
     }
     if (cfg.previewMode == "webrtc" && cfg.previewPublishUrl.empty())
     {
@@ -400,12 +367,6 @@ std::vector<SettingDef> const& settingSchema()
         {"NMOS_TAGS", "{}", true},
         {"WEB_ENABLE", "true", true},
         {"WEB_PORT", "8110", true},
-        {"TSL_ENABLE", "true", true},
-        {"TSL_UDP_PORT", "8910", true},
-        {"TSL_TCP_PORT", "8911", true},
-        {"TSL_V31", "false", true},
-        {"TSL_SCREEN", "-1", false},
-        {"TSL_MAP", "", false},
         {"LOG_LEVEL", "info", false},
         {"LOG_FORMAT", "json", true},
         {"SHUTDOWN_TIMEOUT_S", "10", true},
@@ -452,6 +413,19 @@ bool knownSetting(std::string const& key)
     for (auto const& def : settingSchema())
     {
         if (name == def.name)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool retiredSetting(std::string const& key)
+{
+    // The multiviewer's own TSL receiver (1.5.1-lm.5 and older); the stack imports TSL now.
+    for (char const* name : {"TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_V31", "TSL_SCREEN", "TSL_MAP"})
+    {
+        if (key == name)
         {
             return true;
         }
@@ -599,7 +573,7 @@ Config loadConfig(std::map<std::string, std::string> const& env, std::map<std::s
     for (auto const& [key, value] : file)
     {
         (void)value;
-        if (!knownSetting(key))
+        if (!knownSetting(key) && !retiredSetting(key))
         {
             throw ConfigError("unknown config key " + key);
         }
@@ -783,13 +757,6 @@ Config loadConfig(std::map<std::string, std::string> const& env, std::map<std::s
     cfg.nmosTags = parseNmosTags(raw("NMOS_TAGS"));
     cfg.webEnable = requireBool("WEB_ENABLE", raw("WEB_ENABLE"));
     cfg.webPort = requireInt("WEB_PORT", raw("WEB_PORT"), 1, 65535);
-    cfg.tslEnable = requireBool("TSL_ENABLE", raw("TSL_ENABLE"));
-    cfg.tslUdpPort = requireInt("TSL_UDP_PORT", raw("TSL_UDP_PORT"), 1, 65535);
-    cfg.tslTcpPort = requireInt("TSL_TCP_PORT", raw("TSL_TCP_PORT"), 1, 65535);
-    cfg.tslV31 = requireBool("TSL_V31", raw("TSL_V31"));
-    cfg.tslScreen = requireInt("TSL_SCREEN", raw("TSL_SCREEN"), -1, 65535);
-    cfg.tslMap = raw("TSL_MAP");
-    validateMap(cfg.tslMap, cfg.maxInputs);
     cfg.logLevel = lower(raw("LOG_LEVEL"));
     requireEnum("LOG_LEVEL", cfg.logLevel, {"trace", "debug", "info", "warn", "error"});
     cfg.logFormat = lower(raw("LOG_FORMAT"));

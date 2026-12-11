@@ -1,4 +1,4 @@
 #pragma once
 
-#define MV_VERSION "1.5.1-lm.5"
+#define MV_VERSION "1.5.1-lm.6"
 #define MV_MXL_REVISION "218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7"

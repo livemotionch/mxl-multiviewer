@@ -23,7 +23,12 @@ a standby (presence lock; a version without it: any flow written in the output d
 A's formats from the snapshot and write A's flows. A rate other than 50 (640x360p25) checks
 the grains split by the handover's index on a head at another rate.
 E2E_OLD_BIN=dir: A is the mxl-multiviewer in dir (an older version, e.g. 1.5.1-lm.4 without
-the presence lock); B is BIN's.
+the presence lock, or 1.5.1-lm.5 with its own TSL receiver); B is BIN's.
+
+TSL (gone in 1.5.1-lm.6): both get TSL_* ports in their environment (an older A listens there, a
+newer one ignores them); head 1 shows a tile with `umd_source: tsl` (loads as fixed text, the same
+caption either way); input 3 (on no head) gets TSL tally on A, and a snapshot without it (A without
+TSL) gets such an entry as 1.5.1-lm.5 writes it: B loads it without a warning and ignores it.
 """
 import json
 import math
@@ -144,7 +149,8 @@ def registry_node_port(node_id):
 
 
 def tsl(port, index, text, lh, rh):
-    """TSL UMD 5.0 over UDP to display `index` (input index + 1)."""
+    """TSL UMD 5.0 over UDP to display `index` (input index + 1); only an older A (1.5.1-lm.5 and
+    before) listens."""
     raw = text.encode("ascii")
     display = struct.pack("<HHH", index, rh | (0 << 2) | (lh << 4), len(raw)) + raw
     body = struct.pack("<BBH", 0, 0x00, 0) + display
@@ -166,6 +172,12 @@ def patch_video(m, receiver, flow, ok=(200,)):
 
 def tally_state(m, i):
     return call("GET", api(m, "/inputs"))[1]["inputs"][i - 1]["tally_state"]
+
+
+def colours(i):
+    """An input's tally colours: `tally_colours` (1.5.1-lm.6 on), else the TSL fields of older ones."""
+    c = i.get("tally_colours") or {"lh": i["tsl_lh"], "rh": i["tsl_rh"], "text": i["tsl_text_tally"]}
+    return (c["lh"], c["rh"], c["text"])
 
 
 # Head 1: both inputs and a label, the overlay burned in (captions, borders, lamps, audio bars
@@ -250,8 +262,9 @@ def main():
     call("PUT", api("a", "/outputs/1"), {"layout_doc": HEAD1})
     call("PUT", api("a", "/outputs/2"), {"layout_doc": HEAD2, "overlay": "none"})
     patch_video("a", receivers[1]["video"], FLOWS[1])
+    # TSL to input 3 (display 2, on no head): only an older A takes it.
     for _ in range(3):
-        tsl(PORTS["a"]["tsl"], 1, "TSL TWO", 2, 1)
+        tsl(PORTS["a"]["tsl"], 2, "TSL THREE", 2, 1)
         time.sleep(0.05)
     call("PUT", api("a", "/tally"), {"inputs": [{"input": 2, "lh": 2, "rh": 1, "text": 3}]})
     time.sleep(1.5)
@@ -275,6 +288,12 @@ def main():
           any(l["name"] == "ho-show" for l in snapshot["layouts"]["layouts"]) and snapshot["heads"][1]["overlay"] == "none"
           and len(snapshot["routes"]) == 2 and len(snapshot["tally_connections"]) == 2 and len(snapshot["tally"]) >= 2,
           json.dumps({k: v for k, v in snapshot.items() if k != "layouts"})[:400])
+    if not any(t["input"] == 3 for t in snapshot["tally"]):
+        # As 1.5.1-lm.5 hands over an input with TSL tally.
+        snapshot["tally"].append({"input": 3, "text": "TSL THREE", "lh": 2, "rh": 1, "text_tally": 0, "path": "tsl",
+                                  "is07_active": [False, False], "is07_value": [False, False], "is07_lost": [False, False]})
+    check("the snapshot has TSL tally of input 3 (lm.5's, or as lm.5 writes it)",
+          any(t["input"] == 3 and t["path"] == "tsl" for t in snapshot["tally"]), [t for t in snapshot["tally"] if t["input"] == 3])
     loaded = call("POST", api("b", "/handover/load"), json.dumps(snapshot).encode())[1]
     check("state loaded without warnings", loaded["warnings"] == [], loaded["warnings"])
     check("the snapshot has A's head formats", [h["format"] for h in snapshot["heads"]] == [o["format"] for o in outputs],
@@ -312,8 +331,14 @@ def main():
     check("B writes A's flows", [o["video_flow_id"] for o in outs] == heads, [(o["format"], o["video_flow_id"]) for o in outs])
     b_inputs = call("GET", api("b", "/inputs"))[1]["inputs"]
     for i in range(2):
-        same = {k: (a_inputs[i][k], b_inputs[i][k]) for k in ("tsl_text", "tsl_lh", "tsl_rh", "tsl_text_tally", "tally", "tally_state")}
+        same = {k: (a_inputs[i][k], b_inputs[i][k]) for k in ("tally", "tally_state")}
+        same["colours"] = (colours(a_inputs[i]), colours(b_inputs[i]))
         check(f"B has A's tally of input {i + 1}", all(x == y for x, y in same.values()), same)
+    check("B ignores the TSL tally of input 3", colours(b_inputs[2]) == (0, 0, 0) and b_inputs[2]["tally"] == 0
+          and b_inputs[2]["tally_state"]["path"] == "none" and not any(k.startswith("tsl_") for k in b_inputs[2]),
+          (colours(b_inputs[2]), b_inputs[2]["tally_state"]))
+    tile_b = [l for l in call("GET", api("b", "/layouts"))[1]["layouts"] if l["name"] == "ho-show"][0]["tiles"][1]
+    check("B's TSL caption tile is fixed text", (tile_b["umd_source"], tile_b["umd_text"]) == ("manual", "MV In 2"), tile_b)
     check("B reads A's route of input 2", b_inputs[1]["video"]["flow_id"] == FLOWS[1] and b_inputs[1]["video"]["state"] != "not_routed",
           b_inputs[1]["video"])
     active = call("GET", node("b", f"/connection/v1.1/single/receivers/{receivers[0]['tally_program']}/active"))[1]

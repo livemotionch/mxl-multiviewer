@@ -229,18 +229,18 @@ TEST_CASE("a whole layout in one call: layout_doc stores it and shows it on the 
     CHECK(rig.put("/api/v1/outputs/1", R"({"layout":"no-such"})").status == 404);
 }
 
-TEST_CASE("PUT /api/v1/tally sets the colours by input and keeps the TSL text")
+TEST_CASE("PUT /api/v1/tally sets the colours by input")
 {
     Rig rig;
-    TallyUpdate tsl;
-    tsl.textValue = "CAM 1";
-    tsl.lh = 2;
-    rig.runtime.setTally(1, tsl);
+    CHECK(rig.put("/api/v1/tally", R"({"inputs":[{"input":1,"lh":2,"text":3}]})").status == 200);
+    CHECK(rig.runtime.inputs()[0].tally == 3);
+    CHECK(rig.runtime.inputs()[0].textTally == 3);
     CHECK(rig.put("/api/v1/tally", R"({"inputs":[{"input":1,"rh":1},{"input":2,"lh":2},{"input":3}]})").status == 200);
     auto const inputs = rig.runtime.inputs();
-    CHECK(inputs[0].tslText == "CAM 1");
-    CHECK(inputs[0].tslRh == 1);
-    CHECK(inputs[0].tslLh == 0);
+    CHECK(inputs[0].tallyPath == "api");
+    CHECK(inputs[0].textTally == 0);
+    CHECK(inputs[0].rhTally == 1);
+    CHECK(inputs[0].lhTally == 0);
     CHECK(inputs[0].tally == 1);
     CHECK(inputs[1].tally == 2);
     CHECK(inputs[2].tally == 0);
@@ -271,13 +271,13 @@ TEST_CASE("with IS-07 tally on an input, PUT /api/v1/tally ignores it; GET /api/
     CHECK_FALSE(two.get("preview").get<bool>());
     CHECK(two.get("path").get<std::string>() == "is07");
     CHECK(two.get("link").get<std::string>() == "ok");
-    CHECK(inputs.get(1).get("tsl_rh").get<double>() == 1);
-    CHECK(inputs.get(1).get("tsl_lh").get<double>() == 0);
+    CHECK(inputs.get(1).get("tally_colours").get("rh").get<double>() == 1);
+    CHECK(inputs.get(1).get("tally_colours").get("lh").get<double>() == 0);
     // Lost: the feed's per-input state says so (tl) and the lamps are off.
     rig.runtime.setIs07Tally(2, true, true, false, true);
     auto const lost = parsed(rig.api.handle(HttpRequest{"GET", "/api/v1/inputs", {}, {}, {}}).body).get("inputs").get(1);
     CHECK(lost.get("tally_state").get("link").get<std::string>() == "lost");
-    CHECK(lost.get("tsl_rh").get<double>() == 0);
+    CHECK(lost.get("tally_colours").get("rh").get<double>() == 0);
 }
 
 TEST_CASE("feed state carries the IS-07 tally link per input")

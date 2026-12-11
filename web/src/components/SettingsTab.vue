@@ -18,7 +18,7 @@ const GROUPS = [
   { title: "Output and layout", test: /^(MV_OUTPUTS|MV_OUTPUT_FORMAT|MV_OUT\d|MV_ACTIVE_LAYOUT|MV_LAYOUTS_FILE|MV_BACKGROUND_FILE|MV_GRID|MV_PREVIEW_|MV_OVERLAY_HZ|MV_AUDIO_|MV_TIMEZONE)/ },
   { title: "Inputs and alarms", test: /^(MV_MAX_INPUTS|MV_INPUT_OFFSET|MV_HOLD_MS|MV_BLACK_Y|MV_SILENCE|MV_CLIP|MV_ALARM|MV_FREEZE)/ },
   { title: "NMOS", test: /^NMOS_/ },
-  { title: "Web and TSL", test: /^(WEB_|TSL_)/ },
+  { title: "Web", test: /^WEB_/ },
   { title: "MXL, state and process", test: /./ },
 ];
 // One line per key, from SPECIFICATION.md §9.
@@ -77,12 +77,6 @@ const DESCRIPTIONS = {
   NMOS_TAGS: "Tags on the node and device (JSON object of string lists).",
   WEB_ENABLE: "Serve this UI, the preview, and changes over the API.",
   WEB_PORT: "Port of this UI and the API.",
-  TSL_ENABLE: "Listen for TSL UMD tally.",
-  TSL_UDP_PORT: "TSL 5.0 UDP port.",
-  TSL_TCP_PORT: "TSL 5.0 TCP port.",
-  TSL_V31: "Also accept TSL 3.1 on UDP.",
-  TSL_SCREEN: "Only this TSL screen (-1: every screen).",
-  TSL_MAP: "TSL display to input, e.g. 0:1,1:2 (empty: display i is input i+1).",
   LOG_LEVEL: "trace, debug, info, warn or error.",
   LOG_FORMAT: "json or text.",
   SHUTDOWN_TIMEOUT_S: "Seconds to stop cleanly after SIGTERM.",

@@ -21,7 +21,7 @@ def start(name, build, port, nmos, seed, outdir, layout, inputs, fmt):
     env = {"MXL_DOMAIN_SCAN_PATH": SHM, "MV_OUTPUT_DOMAIN_DIR": outdir, "MV_STATE_DIR": "/state", "MXL_CLEANUP_ON_EXIT": "true",
            "MV_BACKEND": "cpu", "MV_OUTPUTS": "1", "MV_OUTPUT_FORMAT": fmt, "MV_OUT1_LAYOUT": layout, "NMOS_ENABLE": "true", "NMOS_DNS_SD": "false",
            "NMOS_HOST_ADDRESS": bench.HOST, "NMOS_REGISTRY_ADDRESS": "127.0.0.1", "NMOS_REGISTRY_PORT": "23210", "NMOS_QUERY_ADDRESS": "127.0.0.1",
-           "NMOS_QUERY_PORT": "23210", "NMOS_PORT": str(nmos), "NMOS_SEED": seed, "WEB_PORT": str(port), "TSL_ENABLE": "false", "LOG_LEVEL": "warn",
+           "NMOS_QUERY_PORT": "23210", "NMOS_PORT": str(nmos), "NMOS_SEED": seed, "WEB_PORT": str(port), "LOG_LEVEL": "warn",
            "MV_AUDIO_CHANNELS": "0"}
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
     cmd = ["docker", "run", "-d", "--name", name, "--network", "host", "--user", "1000:1000", "-v", f"{SHM}:{SHM}",

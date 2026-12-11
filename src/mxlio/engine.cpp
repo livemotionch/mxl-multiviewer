@@ -1,6 +1,5 @@
 #include "mxlio/engine.hpp"
 
-#include "control/tsl.hpp"
 #include "media/alarm.hpp"
 #include "media/audioring.hpp"
 #include "domain/scan.hpp"
@@ -30,10 +29,6 @@
 #include <mxl/mxl.h>
 #include <mxl/time.h>
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/select.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -336,8 +331,6 @@ struct Engine::Impl
     std::mutex labelMu;
     std::vector<std::thread> threads;
     std::function<void(int, std::string const&, std::string const&, VideoFormat const&)> onFlow;
-    int tslUdp = -1;
-    int tslListen = -1;
     bool loadingRoutes = false;
     Frame422 background;
     // Input threads read it per grain; a head turns it off when CUDA keeps failing.
@@ -612,10 +605,6 @@ struct Engine::Impl
             {
                 in.text = tile.umdText;
             }
-            else if (tile.umdSource == UmdSource::Tsl)
-            {
-                in.text = !view.tslText.empty() ? view.tslText : !tile.umdText.empty() ? tile.umdText : inputName;
-            }
             else
             {
                 auto const registered = senderLabel(tile.input);
@@ -638,9 +627,9 @@ struct Engine::Impl
                 in.format = formatLabel(grain.width, grain.height, grain.rateNum, grain.rateDen, grain.interlaced);
             }
             in.tally = view.tally;
-            in.lh = view.tslLh;
-            in.rh = view.tslRh;
-            in.textTally = view.tslTextTally;
+            in.lh = view.lhTally;
+            in.rh = view.rhTally;
+            in.textTally = view.textTally;
             in.tallyLink = view.tallyLink;
             in.audio = sound->state;
             in.channels = sound->channels;
@@ -1978,10 +1967,6 @@ struct Engine::Impl
             {
                 item.umdText = tile.umdText;
             }
-            else if (tile.umdSource == UmdSource::Tsl)
-            {
-                item.umdText = !viewIn.tslText.empty() ? viewIn.tslText : !tile.umdText.empty() ? tile.umdText : inputName;
-            }
             else if (current != nullptr)
             {
                 // §4.3: the routed sender's registry label, then the tile's text, then the
@@ -1994,9 +1979,9 @@ struct Engine::Impl
             item.umdFont = umdFontPx(tile.umdFont, format.height);
             item.umdBg = parseHexColor(tile.umdBg, {0, 0, 0, 192});
             item.tally = viewIn.tally;
-            item.lhTally = viewIn.tslLh;
-            item.rhTally = viewIn.tslRh;
-            item.textTally = viewIn.tslTextTally;
+            item.lhTally = viewIn.lhTally;
+            item.rhTally = viewIn.rhTally;
+            item.textTally = viewIn.textTally;
             item.textTallyBg = tallyTextOn(layout, tile);
             item.tallyBorder = tile.tallyBorder;
             item.tallyLamp = tile.tallyLamp;
@@ -2973,39 +2958,6 @@ struct Engine::Impl
         mxlDestroyInstance(instance);
     }
 
-    void openTsl()
-    {
-        if (!config.tslEnable)
-        {
-            return;
-        }
-        tslUdp = ::socket(AF_INET, SOCK_DGRAM, 0);
-        tslListen = ::socket(AF_INET, SOCK_STREAM, 0);
-        if (tslUdp < 0 || tslListen < 0)
-        {
-            throw std::runtime_error("TSL socket failed");
-        }
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_ANY);
-        addr.sin_port = htons(static_cast<std::uint16_t>(config.tslUdpPort));
-        if (::bind(tslUdp, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
-        {
-            throw std::runtime_error("TSL UDP bind failed on port " + std::to_string(config.tslUdpPort));
-        }
-        int one = 1;
-        ::setsockopt(tslListen, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        addr.sin_port = htons(static_cast<std::uint16_t>(config.tslTcpPort));
-        if (::bind(tslListen, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
-        {
-            throw std::runtime_error("TSL TCP bind failed on port " + std::to_string(config.tslTcpPort));
-        }
-        if (::listen(tslListen, 8) != 0)
-        {
-            throw std::runtime_error("TSL TCP listen failed on port " + std::to_string(config.tslTcpPort));
-        }
-    }
-
     void persistRoutes()
     {
         // A standby and a function that handed over: routes.json is the other one's.
@@ -3103,141 +3055,6 @@ struct Engine::Impl
         }
         loadingRoutes = false;
     }
-
-    void tslMain()
-    {
-        auto apply = [&](TslMessage const& message, char const* transport) {
-            if (!message.error.empty())
-            {
-                return;
-            }
-            metrics.inc("tsl_messages_total", {{"transport", transport}});
-            for (auto const& display : message.displays)
-            {
-                if (config.tslScreen >= 0 && display.screen != config.tslScreen)
-                {
-                    continue;
-                }
-                int const input = inputForDisplay(config.tslMap, display.index);
-                if (input >= 1 && input <= config.maxInputs)
-                {
-                    runtime.setTally(input, display);
-                }
-            }
-        };
-        struct TslClient
-        {
-            int fd = -1;
-            std::vector<std::uint8_t> buffer;
-        };
-        std::vector<TslClient> clients;
-        while (run.load())
-        {
-            fd_set fds;
-            FD_ZERO(&fds);
-            int maxFd = -1;
-            if (tslUdp >= 0)
-            {
-                FD_SET(tslUdp, &fds);
-                maxFd = std::max(maxFd, tslUdp);
-            }
-            if (tslListen >= 0)
-            {
-                FD_SET(tslListen, &fds);
-                maxFd = std::max(maxFd, tslListen);
-            }
-            std::vector<int> watched;
-            watched.reserve(clients.size());
-            for (auto const& client : clients)
-            {
-                FD_SET(client.fd, &fds);
-                watched.push_back(client.fd);
-                maxFd = std::max(maxFd, client.fd);
-            }
-            if (maxFd < 0)
-            {
-                break;
-            }
-            timeval tv{};
-            tv.tv_usec = 200000;
-            if (::select(maxFd + 1, &fds, nullptr, nullptr, &tv) <= 0)
-            {
-                continue;
-            }
-            if (tslUdp >= 0 && FD_ISSET(tslUdp, &fds))
-            {
-                std::uint8_t buffer[2048];
-                auto const n = ::recv(tslUdp, buffer, sizeof(buffer), 0);
-                if (n > 0)
-                {
-                    bool ok = true;
-                    auto const body = unwrapDle(buffer, static_cast<std::size_t>(n), ok);
-                    if (ok && body.size() >= 6 && (body.size() < 18 || body[0] != 0 || config.tslV31 == false || body.size() != 18))
-                    {
-                        apply(parseTsl5(body.data(), body.size()), "udp");
-                    }
-                    if (config.tslV31 && n >= 18)
-                    {
-                        apply(parseTsl31(buffer, static_cast<std::size_t>(n)), "udp");
-                    }
-                }
-            }
-            if (tslListen >= 0 && FD_ISSET(tslListen, &fds))
-            {
-                int const client = ::accept(tslListen, nullptr, nullptr);
-                if (client >= 0)
-                {
-                    if (static_cast<int>(clients.size()) >= 8)
-                    {
-                        ::close(client);
-                    }
-                    else
-                    {
-                        clients.push_back(TslClient{client, {}});
-                    }
-                }
-            }
-            for (std::size_t i = 0; i < clients.size();)
-            {
-                if (std::find(watched.begin(), watched.end(), clients[i].fd) == watched.end() || !FD_ISSET(clients[i].fd, &fds))
-                {
-                    ++i;
-                    continue;
-                }
-                std::uint8_t chunk[2048];
-                auto const n = ::recv(clients[i].fd, chunk, sizeof(chunk), 0);
-                if (n <= 0)
-                {
-                    ::close(clients[i].fd);
-                    clients.erase(clients.begin() + static_cast<std::ptrdiff_t>(i));
-                    continue;
-                }
-                auto& buffer = clients[i].buffer;
-                buffer.insert(buffer.end(), chunk, chunk + n);
-                if (buffer.size() > 1024 * 1024)
-                {
-                    buffer.clear();
-                }
-                for (auto const& body : pullTslFrames(buffer))
-                {
-                    apply(parseTsl5(body.data(), body.size()), "tcp");
-                }
-                ++i;
-            }
-        }
-        for (auto const& client : clients)
-        {
-            ::close(client.fd);
-        }
-        if (tslUdp >= 0)
-        {
-            ::close(tslUdp);
-        }
-        if (tslListen >= 0)
-        {
-            ::close(tslListen);
-        }
-    }
 };
 
 Engine::Engine(Config config, RuntimeModel& runtime, LayoutBookStore& layouts, Metrics& metrics, ImageStore& images)
@@ -3254,7 +3071,6 @@ Engine::~Engine()
 void Engine::start()
 {
     impl_->ensureDomain();
-    impl_->openTsl();
     impl_->loadRoutes();
     if (!impl_->config.backgroundFile.empty())
     {
@@ -3313,10 +3129,6 @@ void Engine::start()
             nameThread("mv-head" + std::to_string(head));
             impl_->headMain(head);
         });
-    }
-    if (impl_->config.tslEnable)
-    {
-        impl_->threads.emplace_back([this] { impl_->tslMain(); });
     }
     impl_->threads.emplace_back([this] { impl_->feedMain(); });
 }

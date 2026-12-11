@@ -167,6 +167,58 @@ TEST_CASE("config file layer")
     CHECK(envAlias.sourceOf("MV_OUTPUT_DOMAIN_DIR") == SettingSource::Env);
 }
 
+TEST_CASE("TSL_* settings of 1.5.1-lm.5 and older are ignored")
+{
+    // The environment of an instance created for an older version: values that were invalid
+    // or collided then (a TSL port on the web port) no longer matter.
+    std::map<std::string, std::string> env{{"NMOS_ENABLE", "false"}, {"MV_BACKEND", "cpu"},     {"WEB_PORT", "18120"},
+                                           {"TSL_ENABLE", "maybe"},  {"TSL_UDP_PORT", "18120"}, {"TSL_TCP_PORT", "0"},
+                                           {"TSL_V31", "true"},      {"TSL_SCREEN", "-7"},      {"TSL_MAP", "garbage"}};
+    CHECK_NOTHROW(loadConfig(env, {}));
+    CHECK(retiredSetting("TSL_UDP_PORT"));
+    CHECK_FALSE(knownSetting("TSL_UDP_PORT"));
+    CHECK_FALSE(retiredSetting("WEB_PORT"));
+
+    // A config file written by an older version loads; its TSL_* go with the next write.
+    auto const dir = std::string("/tmp/mv-config-tsl-test");
+    std::system(("rm -rf " + dir + " && mkdir -p " + dir).c_str());
+    auto const path = dir + "/config.json";
+    {
+        std::ofstream out(path);
+        out << R"({"MV_BACKEND":"cpu","TSL_ENABLE":"true","TSL_UDP_PORT":"8910","TSL_TCP_PORT":"8911","TSL_MAP":"0:1"})";
+    }
+    CHECK_NOTHROW(loadConfig({}, {{"TSL_UDP_PORT", "8910"}, {"NMOS_ENABLE", "false"}}));
+    ConfigStore store({{"NMOS_ENABLE", "false"}}, path);
+    CHECK(store.effectiveConfig().backend == "cpu");
+    CHECK(store.sourceOf("TSL_UDP_PORT") == SettingSource::Default);
+    CHECK_FALSE(store.effectiveValue("TSL_UDP_PORT").has_value());
+    CHECK(store.renderEnvBlock().find("TSL_") == std::string::npos);
+    // PUT /api/v1/config (and an import of an old export): TSL_* ignored, the rest applied.
+    auto const updated = store.update({{"MV_HOLD_MS", std::string("250")}, {"TSL_UDP_PORT", std::string("9999")}, {"TSL_ENABLE", std::nullopt}});
+    REQUIRE(std::holds_alternative<ConfigStore::UpdateResult>(updated));
+    auto const& result = std::get<ConfigStore::UpdateResult>(updated);
+    CHECK(result.changedKeys == std::vector<std::string>{"MV_HOLD_MS"});
+    CHECK(result.restartRequired.empty());
+    CHECK(store.effectiveConfig().holdMs == 250);
+    std::ifstream in(path);
+    std::string const written((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(written.find("TSL_") == std::string::npos);
+    CHECK(written.find("MV_BACKEND") != std::string::npos);
+
+    auto const cfg = store.effectiveConfig();
+    LayoutBookStore layouts(cfg.maxInputs, cfg.activeLayout, "");
+    RuntimeModel runtime(cfg);
+    Metrics metrics;
+    Api api(cfg, store, layouts, runtime, metrics);
+    auto const listed = api.handle(HttpRequest{"GET", "/api/v1/config", {}, {}, {}});
+    CHECK(listed.status == 200);
+    CHECK(listed.body.find("TSL_") == std::string::npos);
+    CHECK(api.handle(HttpRequest{"GET", "/api/v1/config/export", {}, {}, {}}).body.find("TSL_") == std::string::npos);
+    CHECK(api.handle(HttpRequest{"PUT", "/api/v1/config", {}, R"({"TSL_V31":"true","MV_HOLD_MS":"300"})", {}}).status == 200);
+    CHECK(store.effectiveConfig().holdMs == 300);
+    CHECK(api.handle(HttpRequest{"GET", "/metrics", {}, {}, {}}).body.find("tsl_") == std::string::npos);
+}
+
 TEST_CASE("web disable keeps probes and blocks mutations")
 {
     std::map<std::string, std::string> env{{"NMOS_ENABLE", "false"}, {"WEB_ENABLE", "false"}, {"MV_BACKEND", "cpu"}};
@@ -212,7 +264,7 @@ TEST_CASE("layout routes decode percent-encoded names and keep the json valid")
     CHECK(api.handle(HttpRequest{"GET", "/preview.jpg", "head=2", {}, {}}).status == 204);
 }
 
-TEST_CASE("inputs carry the TSL tally fields; layouts carry tally_text")
+TEST_CASE("inputs carry the tally colours; layouts carry tally_text")
 {
     std::map<std::string, std::string> env{{"NMOS_ENABLE", "false"}, {"MV_BACKEND", "cpu"}};
     ConfigStore store(env, std::nullopt);
@@ -223,25 +275,24 @@ TEST_CASE("inputs carry the TSL tally fields; layouts carry tally_text")
     RuntimeModel runtime(cfg);
     Metrics metrics;
     Api api(cfg, store, layouts, runtime, metrics);
-    TallyUpdate update;
-    update.lh = 1;
-    update.rh = 2;
-    update.textValue = "CAM 2";
-    runtime.setTally(2, update);
+    CHECK(runtime.setTallyColours(2, 1, 2, 0));
     for (auto const* path : {"/api/v1/inputs", "/statusz"})
     {
         std::string error;
         auto const doc = json::parse(api.handle(HttpRequest{"GET", path, {}, {}, {}}).body, error);
         REQUIRE(error.empty());
         auto const& input = doc.get("inputs").get(1);
-        CHECK(input.get("tsl_lh").get<double>() == 1);
-        CHECK(input.get("tsl_rh").get<double>() == 2);
-        CHECK(input.get("tsl_text_tally").get<double>() == 0);
+        CHECK(input.get("tally_colours").get("lh").get<double>() == 1);
+        CHECK(input.get("tally_colours").get("rh").get<double>() == 2);
+        CHECK(input.get("tally_colours").get("text").get<double>() == 0);
         CHECK(input.get("tally").get<double>() == 2);
-        CHECK(input.get("tsl_text").get<std::string>() == "CAM 2");
-        CHECK(doc.get("inputs").get(0).get("tsl_lh").get<double>() == 0);
+        CHECK(input.get("tally_state").get("path").get<std::string>() == "api");
+        // 1.5.1-lm.6: no TSL fields.
+        CHECK_FALSE(input.contains("tsl_text"));
+        CHECK_FALSE(input.contains("tsl_lh"));
+        CHECK(doc.get("inputs").get(0).get("tally_colours").get("lh").get<double>() == 0);
     }
-    CHECK(api.eventsJson().find("\"tsl_lh\":1,\"tsl_rh\":2,\"tsl_text_tally\":0") != std::string::npos);
+    CHECK(api.eventsJson().find("\"tally_colours\":{\"lh\":1,\"rh\":2,\"text\":0}") != std::string::npos);
 
     auto const put = [&](std::string const& body) { return api.handle(HttpRequest{"PUT", "/api/v1/layouts/wall", {}, body, {}}); };
     auto const tile = std::string(R"({"id":"a","input":1,"tally_text":false,"rect":{"x":0,"y":0,"w":1,"h":1}})");

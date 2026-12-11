@@ -112,7 +112,6 @@ const tallyText = computed({
 const textLabel = computed(() => (props.tile.umd_source === "manual" ? "Caption text" : "Fallback text"));
 const textHelp = computed(() => {
   if (props.tile.umd_source === "manual") return "Always shown as written.";
-  if (props.tile.umd_source === "tsl") return "Shown until a tally controller sends a text for this input.";
   return "Shown when the NMOS registry has no name for the routed sender.";
 });
 
@@ -263,7 +262,6 @@ function toggleMarker(marker) {
         <select id="tile-umd-source" v-model="tile.umd_source" :disabled="!tile.umd">
           <option value="is04">NMOS sender label (is04)</option>
           <option value="manual">Fixed text (manual)</option>
-          <option value="tsl">Tally controller (TSL)</option>
         </select>
       </Field>
       <Field :label="textLabel" :help="textHelp" id="tile-umd-text">
@@ -379,7 +377,7 @@ function toggleMarker(marker) {
       <Field
         label="Text tally as caption background"
         id="tile-tally-text"
-        help="The left lamp shows the TSL left-hand tally, the right lamp the right-hand tally. This colours the caption with the text tally."
+        help="The left lamp shows the left-hand tally (Preview), the right lamp the right-hand tally (Program). This colours the caption with the text tally."
       >
         <select id="tile-tally-text" v-model="tallyText" :disabled="!tile.umd">
           <option :value="null">As the layout ({{ layout.tally_text ? "on" : "off" }})</option>

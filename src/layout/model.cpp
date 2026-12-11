@@ -83,8 +83,6 @@ char const* umdSourceToString(UmdSource source)
     {
     case UmdSource::Manual:
         return "manual";
-    case UmdSource::Tsl:
-        return "tsl";
     case UmdSource::Is04:
         return "is04";
     }
@@ -100,10 +98,6 @@ std::optional<UmdSource> umdSourceFromString(std::string const& text)
     if (text == "manual")
     {
         return UmdSource::Manual;
-    }
-    if (text == "tsl")
-    {
-        return UmdSource::Tsl;
     }
     return std::nullopt;
 }
@@ -586,13 +580,27 @@ std::optional<std::string> parseLayout(std::string const& body, Layout& out, int
         }
         tile.scale = *scale;
         tile.umd = flag(tileObj, "umd", true);
-        auto const source = umdSourceFromString(str(tileObj, "umd_source", "is04"));
-        if (!source)
-        {
-            return "umd_source is invalid";
-        }
-        tile.umdSource = *source;
+        auto const sourceName = str(tileObj, "umd_source", "is04");
         tile.umdText = str(tileObj, "umd_text");
+        if (sourceName == "tsl")
+        {
+            // 1.5.1-lm.5 and older: the TSL label, else the tile's text, else MV In <n>. Without
+            // TSL that is fixed text, so the tile shows what it showed without a TSL label.
+            tile.umdSource = UmdSource::Manual;
+            if (tile.umdText.empty())
+            {
+                tile.umdText = "MV In " + std::to_string(tile.input);
+            }
+        }
+        else
+        {
+            auto const source = umdSourceFromString(sourceName);
+            if (!source)
+            {
+                return "umd_source is invalid";
+            }
+            tile.umdSource = *source;
+        }
         auto const umdName = str(tileObj, "umd_position", "bottom");
         auto const pos = umdPosFromString(umdName);
         if (!pos)

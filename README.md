@@ -54,8 +54,6 @@ NMOS_ENABLE=true \
 | Web, REST, health, metrics | `WEB_PORT` | 8110 |
 | NMOS Node and Connection | `NMOS_PORT` | 3262 |
 | NMOS WebSocket | `NMOS_PORT` + 1 | 3263 |
-| TSL UMD 5.0 UDP | `TSL_UDP_PORT` | 8910 |
-| TSL UMD 5.0 TCP | `TSL_TCP_PORT` | 8911 |
 | Built-in MediaMTX RTSP ingest (127.0.0.1) | `MEDIAMTX_RTSP_PORT` | 8754 |
 | Built-in MediaMTX WHEP (WebRTC) | `MEDIAMTX_WHEP_PORT` | 8789 |
 | Built-in MediaMTX HLS | `MEDIAMTX_HLS_PORT` | 8788 |
@@ -99,7 +97,7 @@ The MediaMTX ports are only open with `MV_PREVIEW_MODE=webrtc` and no `PREVIEW_P
 
 `GET /api/v1/config/export` returns one JSON document (`version`, `secrets`, `settings`, `layouts`, `routes`). This process has no secrets, so `secrets` is false and nothing is left out. `POST /api/v1/config/import` restores that document. Settings set by the environment are skipped (listed in `skipped`). Routes in the file apply on the next start.
 
-`GET /api/v1/alarms` lists the active alarms with `severity` (`red` or `amber`) and `since` (Unix milliseconds). `GET /api/v1/inputs` (and the WebSocket and `/statusz`) carry per channel `ppm_dbfs`, `hold_dbfs`, `rms_dbfs`, and `clip`, and per input the TSL state: `tsl_lh`, `tsl_rh`, `tsl_text_tally` (0 off, 1 red, 2 green, 3 amber), `tally` (the border colour), and `tsl_text` (the label). Each output in `GET /api/v1/outputs` has `start_layout` and `start_layout_env` (a start layout the environment sets); `PUT /api/v1/outputs/{h}` takes `start_layout` (a layout name, or `null` to clear it). `GET /api/v1/info` also has `label`, `grid`, `preview_fps`, `preview_mode`, `preview` (WHEP and HLS URLs of the WebRTC preview), `hold_ms`, `timezone`, and `utc_offset_s`. Layout names in paths are percent-encoded (`2+8` is `2%2B8`).
+`GET /api/v1/alarms` lists the active alarms with `severity` (`red` or `amber`) and `since` (Unix milliseconds). `GET /api/v1/inputs` (and the WebSocket and `/statusz`) carry per channel `ppm_dbfs`, `hold_dbfs`, `rms_dbfs`, and `clip`, and per input the tally: `tally_colours` (`lh`, `rh`, `text`: 0 off, 1 red, 2 green, 3 amber), `tally` (the border colour) and `tally_state` (Tally, below). Each output in `GET /api/v1/outputs` has `start_layout` and `start_layout_env` (a start layout the environment sets); `PUT /api/v1/outputs/{h}` takes `start_layout` (a layout name, or `null` to clear it). `GET /api/v1/info` also has `label`, `grid`, `preview_fps`, `preview_mode`, `preview` (WHEP and HLS URLs of the WebRTC preview), `hold_ms`, `timezone`, and `utc_offset_s`. Layout names in paths are percent-encoded (`2+8` is `2%2B8`).
 
 `/readyz` is 200 when the composer heartbeat is fresh and, if a registry address is set, the Query API currently lists the node. `/metrics` is Prometheus text with the prefix `mxl_multiviewer_`.
 
@@ -167,12 +165,6 @@ Precedence is environment, then `MV_CONFIG_FILE` (one flat JSON object of string
 | `NMOS_TAGS` | `{}` | yes |
 | `WEB_ENABLE` | `true` | yes |
 | `WEB_PORT` | `8110` | yes |
-| `TSL_ENABLE` | `true` | yes |
-| `TSL_UDP_PORT` | `8910` | yes |
-| `TSL_TCP_PORT` | `8911` | yes |
-| `TSL_V31` | `false` | yes |
-| `TSL_SCREEN` | `-1` | no |
-| `TSL_MAP` | empty | no |
 | `LOG_LEVEL` | `info` | no |
 | `LOG_FORMAT` | `json` | yes |
 | `SHUTDOWN_TIMEOUT_S` | `10` | yes |
@@ -219,8 +211,8 @@ On the CUDA backend the image uses [libmxl-gpu](https://github.com/livemotionch/
 
 The orchestrator of lm-mxl-stack moves a running multiviewer to another version without a missing grain (lm-mxl-stack `docs/function-handover.md`; the state machine and routes are [mxl-handover](https://github.com/livemotionch/mxl-handover) v0.2.0, vendored as `third_party/mxl_handover/`).
 
-- It starts the new version next to the running one with `LM_HANDOVER=standby`, the same `NMOS_SEED`, output domain, `MV_STATE_DIR` and volumes, and web, NMOS and TSL ports of its own. The standby opens the same output flows (MXL lets several writers hold a flow) and reads its inputs, but writes no grain, publishes no GPU copy or preview, runs its NMOS APIs without registering, saves nothing and answers 503 (`Retry-After: 1`) to anything but a GET or the handover (IS-05 PATCHes too). It is a standby when another process of the instance runs: every process holds a shared lock on `.mxl-handover.lock` in `MV_STATE_DIR` for its whole run (a version without it, 1.5.1-lm.4 and older: any flow written in the output domain), whatever formats the running one's heads run at. Alone (after a reboot, or the old one gone) it starts active.
-- `POST /api/v1/handover/freeze` on the running one refuses control from then on and answers the snapshot: the layout book, per head layout, overlay mode, audio follow and format, the tally per input (TSL, `PUT /api/v1/tally`, IS-07), the sender labels, the routes and the IS-07 tally receivers' connections. `load` gives it to the standby, which then draws every frame into nothing and is `ready` once every head drew warm frames and its overlay. `release {at}` / `activate {at}`: the old one writes the grains below `at`, the new one from `at` (the handover's index: head 1's configured rate, carried in the snapshot as `grain_rate`; heads in other formats, also changed at run time, by their grain's time). The standby takes the old one's head formats, so its flows. The old one is stopped (it leaves `layouts.json`, `routes.json` and the output domain alone and deregisters), then `register` registers the new one with the same ids.
+- It starts the new version next to the running one with `LM_HANDOVER=standby`, the same `NMOS_SEED`, output domain, `MV_STATE_DIR` and volumes, and web and NMOS ports of its own. The standby opens the same output flows (MXL lets several writers hold a flow) and reads its inputs, but writes no grain, publishes no GPU copy or preview, runs its NMOS APIs without registering, saves nothing and answers 503 (`Retry-After: 1`) to anything but a GET or the handover (IS-05 PATCHes too). It is a standby when another process of the instance runs: every process holds a shared lock on `.mxl-handover.lock` in `MV_STATE_DIR` for its whole run (a version without it, 1.5.1-lm.4 and older: any flow written in the output domain), whatever formats the running one's heads run at. Alone (after a reboot, or the old one gone) it starts active.
+- `POST /api/v1/handover/freeze` on the running one refuses control from then on and answers the snapshot: the layout book, per head layout, overlay mode, audio follow and format, the tally per input (`PUT /api/v1/tally`, IS-07), the sender labels, the routes and the IS-07 tally receivers' connections. `load` gives it to the standby, which then draws every frame into nothing and is `ready` once every head drew warm frames and its overlay. `release {at}` / `activate {at}`: the old one writes the grains below `at`, the new one from `at` (the handover's index: head 1's configured rate, carried in the snapshot as `grain_rate`; heads in other formats, also changed at run time, by their grain's time). The standby takes the old one's head formats, so its flows. The old one is stopped (it leaves `layouts.json`, `routes.json` and the output domain alone and deregisters), then `register` registers the new one with the same ids.
 - Browser-drawn overlays (`overlay: none`) come from the head feed of the process a browser is connected to: a standby's feed describes the grains it draws once loaded, the same ones the old one writes; a browser connected to the old one reconnects (to the new port, through the entry point) when the old one stops, and its overlay waits for the feed meanwhile.
 - `tests/integration/handover.py` is the end-to-end test (two processes on real flows).
 
@@ -229,7 +221,7 @@ The orchestrator of lm-mxl-stack moves a running multiviewer to another version 
 Open `http://<host>:8110/`. The tabs keep their place in the address (`#layout`), so a reload stays on the tab.
 
 - **Preview**: the output picture at `MV_PREVIEW_FPS` (its JPEG, or its region of the WebRTC stream), a head selector with more than one head, the layout on air with Activate, and the output counters.
-- **Layout**: the layout editor. Tiles snap to the `MV_GRID` grid; drag to move, drag the corner to resize, arrow keys move by one cell, Shift + arrows resize, Delete removes, Ctrl+D duplicates. Add input, clock, label, image, and empty tiles; the inspector sets what a tile shows (input and scale, analogue or digital clock with time zone and timecode, label text), its alarm display (border, labels and where they stack), its caption (UMD: the name strip under the picture, from the NMOS sender label, fixed text, or TSL, aligned left, centre, or right; at the top or bottom, over the video or in its own strip), audio bars (left, centre or right, over the video or in their own strip), tally, and overlays, and the layout's background colour and text tally default. Save, Save as, Discard, New, Delete (not the built-in presets), Preset defaults (reset a built-in preset), Activate, Use as start layout (per output), and Import / export of one layout or all of them. "Apply to all input tiles" copies one tile's audio bar settings to the others. Unsaved edits survive tab switches and lost connections.
+- **Layout**: the layout editor. Tiles snap to the `MV_GRID` grid; drag to move, drag the corner to resize, arrow keys move by one cell, Shift + arrows resize, Delete removes, Ctrl+D duplicates. Add input, clock, label, image, and empty tiles; the inspector sets what a tile shows (input and scale, analogue or digital clock with time zone and timecode, label text), its alarm display (border, labels and where they stack), its caption (UMD: the name strip under the picture, from the NMOS sender label or fixed text, aligned left, centre, or right; at the top or bottom, over the video or in its own strip), audio bars (left, centre or right, over the video or in their own strip), tally, and overlays, and the layout's background colour and text tally default. Save, Save as, Discard, New, Delete (not the built-in presets), Preset defaults (reset a built-in preset), Activate, Use as start layout (per output), and Import / export of one layout or all of them. "Apply to all input tiles" copies one tile's audio bar settings to the others. Unsaved edits survive tab switches and lost connections.
 - **Inputs**: video and audio state, source, format, live PPM levels, alarms, and the receiver ids to route to (IS-05 only).
 - **Alarms**: active alarms with severity and since when.
 - **Settings**: every setting with its origin (ENV, FILE, DEFAULT); environment values are read-only, saved values go into the configuration file and apply at the next start. Export as JSON or `KEY=value` (download or copy), import an exported document.
@@ -263,16 +255,19 @@ Operator screens embed parts of the multiviewer. `GET /widgets` lists them with 
 
 `/widget/<id>?head=<h>[&theme=dark|light|transparent]` is the page without the app around it; it uses this multiviewer's API on its own origin and posts `widget-ready` and `widget-size` to the framing page. `WIDGET_FRAME_ANCESTORS` (default `'self'`) is the CSP `frame-ancestors` of the `/widget` routes (they send no `X-Frame-Options`); origins listed there exactly (or `*`) also get `Access-Control-Allow-Origin` on `GET /widgets`.
 
-### Tally (TSL)
+### Tally
 
-TSL UMD 5.0 arrives on `TSL_UDP_PORT` and `TSL_TCP_PORT` (TSL 3.1 on UDP with `TSL_V31=true`). With an empty `TSL_MAP`, display index `i` is input `i+1`; `TSL_SCREEN` (−1: every screen) picks one screen. One index drives every tile on every head that shows that input. UTF-16 labels are read as UTF-16 (umlauts included).
+Tally and labels come from lm-mxl-stack (its `docs/tally-is07.md`, `docs/multiview.md`); the stack also imports TSL from other equipment. This multiviewer has no TSL receiver of its own (1.5.1-lm.6; see below).
 
-| TSL field | On the wall |
+- **IS-07** (§4.4 of the specification): per input two receivers, `MV In <n> Tally Program` and `MV In <n> Tally Preview`. Program lights the right lamp red, Preview the left lamp green; a lost link turns both off and shows `TALLY LOST`. While either receiver of an input is activated, its tally comes only from IS-07.
+- **`PUT /api/v1/tally`**: `{"inputs": [{"input": n, "lh": 0-3, "rh": 0-3, "text": 0-3}]}` (0 off, 1 red, 2 green, 3 amber) for inputs without IS-07.
+- **Labels**: in the layout. `umd_source: manual` with `umd_text` (what the stack sends: the Source's short name), or `is04` (the routed sender's registry label).
+
+| Colour | On the wall |
 | --- | --- |
-| LH tally | left lamp of the caption |
-| RH tally | right lamp of the caption |
-| text tally | the border (RH, then LH, while it is off); the caption background where `tally_text` is on |
-| text | the caption of tiles with `umd_source: tsl` |
+| LH | left lamp of the caption |
+| RH | right lamp of the caption |
+| text | the border (RH, then LH, while it is off); the caption background where `tally_text` is on |
 
 | Option | Where | Default | Meaning |
 | --- | --- | --- | --- |
@@ -281,9 +276,9 @@ TSL UMD 5.0 arrives on `TSL_UDP_PORT` and `TSL_TCP_PORT` (TSL 3.1 on UDP with `T
 | `tally_text` | layout | `false` | the text tally colours the caption background (black text on it) |
 | `tally_text` | tile | `null` | `true` or `false` overrides the layout, `null` follows it |
 
-The heads share one TSL input, so per head the choice comes from the layout the head shows: give a head its own layout (Save as) to turn text tally backgrounds on for it alone.
+The heads share one tally per input, so per head the choice comes from the layout the head shows: give a head its own layout (Save as) to turn text tally backgrounds on for it alone.
 
-On the platform the tally calculator sends TSL 5.0 to the Service on 8910/udp: screen 0, every change and a refresh each second, UTF-16 labels, index n−1 for input n.
+TSL, removed in 1.5.1-lm.6: `TSL_ENABLE`, `TSL_UDP_PORT`, `TSL_TCP_PORT`, `TSL_V31`, `TSL_SCREEN` and `TSL_MAP` are ignored in the environment, in a config file and in `PUT /api/v1/config` (an import of an older export), and dropped from the config file at its next write; no port is opened. A layout tile with `umd_source: tsl` loads as `manual` with its `umd_text`, else `MV In <n>` (what it showed without a TSL label). A handover snapshot of 1.5.1-lm.5 loads without a warning: its TSL labels and TSL tally colours are ignored (such an input starts off), its `PUT` and IS-07 tally carry over.
 
 ### Exit codes
 

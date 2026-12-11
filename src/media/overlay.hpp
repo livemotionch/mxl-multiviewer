@@ -97,7 +97,7 @@ struct OverlayTile
     int umdFont = 28;
     Rgba umdBg{0, 0, 0, 192};
     Rgba umdFg{255, 255, 255, 255};
-    // TSL colours (0 off, 1 red, 2 green, 3 amber): `tally` is the border (text, else RH,
+    // Tally colours (0 off, 1 red, 2 green, 3 amber): `tally` is the border (text, else RH,
     // else LH), the left lamp shows LH, the right lamp RH. With `textTallyBg` the UMD
     // background shows the text tally while it is not off.
     int tally = 0;

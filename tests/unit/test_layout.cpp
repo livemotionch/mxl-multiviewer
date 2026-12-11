@@ -145,6 +145,35 @@ TEST_CASE("umd_align is left, centre, or right; a saved tile without it stays le
     CHECK_FALSE(sameLayout(old[1], edited));
 }
 
+TEST_CASE("umd_source is is04 or manual; a tile of 1.5.1-lm.5 with tsl loads as fixed text")
+{
+    auto const body = [](std::string const& input, std::string const& umd) {
+        return "{\"version\":1,\"name\":\"u\",\"tiles\":[{\"id\":\"a\",\"input\":" + input + umd + ",\"rect\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1}}]}";
+    };
+    Layout layout;
+    REQUIRE_FALSE(parseLayout(body("1", ""), layout, 4).has_value());
+    CHECK(layout.tiles[0].umdSource == UmdSource::Is04);
+    REQUIRE_FALSE(parseLayout(body("2", ",\"umd_source\":\"manual\",\"umd_text\":\"CAM\""), layout, 4).has_value());
+    CHECK(layout.tiles[0].umdSource == UmdSource::Manual);
+    CHECK(layout.tiles[0].umdText == "CAM");
+    // tsl showed the TSL label, else the tile's text, else MV In <n>: without TSL, that text.
+    REQUIRE_FALSE(parseLayout(body("3", ",\"umd_source\":\"tsl\""), layout, 4).has_value());
+    CHECK(layout.tiles[0].umdSource == UmdSource::Manual);
+    CHECK(layout.tiles[0].umdText == "MV In 3");
+    CHECK(layoutToJson(layout).find("\"umd_source\":\"manual\",\"umd_text\":\"MV In 3\"") != std::string::npos);
+    CHECK(layoutToJson(layout).find("tsl") == std::string::npos);
+    REQUIRE_FALSE(parseLayout(body("3", ",\"umd_source\":\"tsl\",\"umd_text\":\"PTZ\""), layout, 4).has_value());
+    CHECK(layout.tiles[0].umdSource == UmdSource::Manual);
+    CHECK(layout.tiles[0].umdText == "PTZ");
+    CHECK(parseLayout(body("1", ",\"umd_source\":\"umd\""), layout, 4).has_value());
+    // A book file of 1.5.1-lm.5 with such a tile loads too.
+    LayoutBook book;
+    auto const file = std::string("{\"version\":1,\"active\":\"u\",\"preset_revision\":2,\"heads\":{},\"layouts\":[") + body("2", ",\"umd_source\":\"tsl\"") + "]}";
+    REQUIRE_FALSE(parseBook(file, book, 4).has_value());
+    REQUIRE(book.layouts.size() == 1);
+    CHECK(book.layouts[0].tiles[0].umdText == "MV In 2");
+}
+
 TEST_CASE("alarm display options: border and labels on by default, label positions checked")
 {
     auto const body = [](std::string const& options) {
