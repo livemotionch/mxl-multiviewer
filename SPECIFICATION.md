@@ -609,7 +609,7 @@ Histogram buckets for compose time: 1, 2, 5, 10, 20, 40, 80 ms.
 
 ## 11. Process lifecycle
 
-Startup: validate config (else 78) → create the state directory → own preview mode: write `mediamtx.yml` (else 75) and start MediaMTX → create the output domain (else 78 if the path is a mirror or cannot be created) → bind web, NMOS, and TSL (else 75) → restore routes → start readers and composers → register the node. A TCP or UDP port that cannot be bound exits 75. Card-level hardware does not apply.
+Startup: validate config (else 78) → decide standby or active (handover, below) → create the state directory → own preview mode: write `mediamtx.yml` (else 75) and start MediaMTX → create the output domain (else 78 if the path is a mirror or cannot be created) → bind web, NMOS, and TSL (else 75) → restore routes → start readers and composers → register the node. A TCP or UDP port that cannot be bound exits 75. Card-level hardware does not apply.
 
 The addresses this process announces are IP literals taken from `NMOS_HOST_ADDRESS`. The HTTP and NMOS sockets listen on the wildcard address; the announced host is separate. This process does not write SDP, ICE candidates, or SRT addresses.
 
@@ -623,6 +623,8 @@ SIGTERM and SIGINT, within `SHUTDOWN_TIMEOUT_S`: stop HTTP, stop the preview pub
 | 143 | SIGTERM or SIGINT, including a shutdown that exceeded `SHUTDOWN_TIMEOUT_S` |
 
 The container runs as uid/gid 1000.
+
+Updates without interruption (Livemotion fork, 1.5.1-lm.4; lm-mxl-stack `docs/function-handover.md`, `third_party/mxl_handover/`, `src/app/handover.*`). With `LM_HANDOVER=standby` and another process holding the writer lock of head 1's video flow in the output domain, the process starts as a standby: it opens its output flows and readers as above, but its heads write no grain (and publish no GPU copy, no preview), the NMOS node runs without a registry until `register`, nothing under `MV_STATE_DIR` is written, and every request but a GET or `/api/v1/handover` answers 503 with `Retry-After: 1` (IS-05 PATCHes fail). Without another writer it starts active. The running process's `freeze` refuses control the same way and answers the snapshot (the layout book; per head layout, overlay mode, audio follow, format; per input the TSL and API tally and the IS-07 receiver values and links; the sender labels; the video and audio routes; the IS-05 `active` documents of the activated IS-07 tally receivers). `load` applies it in the standby (routes without saving them, tally receivers activated: they subscribe to their sources), which then composes every frame into nothing; `ready` once every head's video flow is open and every head composed 10 frames and drew its overlay with the state (pictures of image tiles loaded, at most 8 s), at least 500 ms after the load. With `release {at}` / `activate {at}` each head writes a grain when the handover writes its index in head 1's grain rate (a head at another rate: the index of its grain's time), so every grain is written by exactly one process; the handover's `last_written` is the lowest grain every head with an open flow has covered. A process that handed over composes nothing more, lets go of its heads' GPU copies, stops its preview publisher and own MediaMTX, and at SIGTERM leaves the state directory and the output domain alone (also with `MXL_CLEANUP_ON_EXIT=true`) and deregisters. A standby that never registered leaves the registry alone at SIGTERM. `abort` undoes either side. `register` writes the new process's layout book and routes once and registers it.
 
 ---
 

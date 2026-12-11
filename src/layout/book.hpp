@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -13,7 +14,10 @@ namespace mv
 class LayoutBookStore
 {
 public:
-    LayoutBookStore(int maxInputs, std::string const& active, std::string path);
+    // `mayWrite` (Livemotion, handover): whether the layout file may be written now; a standby
+    // and a function that handed over keep their changes in memory (the file is the other one's).
+    // Empty: always.
+    LayoutBookStore(int maxInputs, std::string const& active, std::string path, std::function<bool()> mayWrite = {});
 
     // The named layout, or the first one of the book when the name is unknown.
     [[nodiscard]] std::shared_ptr<Layout const> layout(std::string const& name) const;
@@ -37,15 +41,20 @@ public:
     std::optional<std::string> upsert(Layout layout);
     std::optional<std::string> erase(std::string const& name);
     std::optional<std::string> replaceJson(std::string const& body);
+    // Livemotion (handover): writes the book to the file now (once it may: a standby that took
+    // over). False when it may not or there is no file.
+    bool persist();
     [[nodiscard]] std::string json() const;
     [[nodiscard]] std::vector<std::string> names() const;
 
 private:
     void persistUnlocked();
     [[nodiscard]] bool hasUnlocked(std::string const& name) const;
+    [[nodiscard]] bool mayWrite() const;
 
     int maxInputs_;
     std::string path_;
+    std::function<bool()> mayWrite_;
     mutable std::mutex mutex_;
     LayoutBook book_;
     std::vector<std::shared_ptr<Layout const>> published_;

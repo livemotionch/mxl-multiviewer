@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -66,6 +67,10 @@ struct NmosNode::Impl
     };
     std::vector<SubUpdate> pending;
     lm::tally::Callback tally;
+    // Handover: registration waits for startRegistration(); PATCHes refused while `refuses` says.
+    bool deferred = false;
+    std::atomic<bool> registrationStarted{false};
+    std::function<char const*()> refuses;
 #if defined(MV_WITH_NMOS)
     std::thread thread;
     nmos::node_model* model = nullptr;
@@ -145,6 +150,49 @@ void NmosNode::updateOutputFlow(int head, std::string const& videoFlowId, std::s
 #endif
 }
 
+void NmosNode::deferRegistration()
+{
+    impl_->deferred = true;
+}
+
+void NmosNode::setControlGuard(std::function<char const*()> refuses)
+{
+    impl_->refuses = std::move(refuses);
+}
+
+void NmosNode::startRegistration()
+{
+    if (!impl_->deferred || impl_->registrationStarted.exchange(true))
+    {
+        return;
+    }
+#if defined(MV_WITH_NMOS)
+    if (impl_->model == nullptr || impl_->config.nmosRegistryAddress.empty())
+    {
+        return;
+    }
+    // The node behaviour (peer to peer until now) looks for a Registration API every second and
+    // takes this one.
+    auto lock = impl_->model->write_lock();
+    impl_->model->settings[U("registry_address")] = web::json::value::string(utility::conversions::to_string_t(impl_->config.nmosRegistryAddress));
+    impl_->model->settings[U("registration_port")] = impl_->config.nmosRegistryPort;
+    impl_->model->notify();
+#endif
+    logInfo("nmos_registration_started", {{"registry", impl_->config.nmosRegistryAddress}});
+}
+
+#if !defined(MV_WITH_NMOS)
+std::string NmosNode::tallyConnections() const
+{
+    return "[]";
+}
+
+std::vector<std::string> NmosNode::restoreTallyConnections(std::string const&)
+{
+    return {};
+}
+#endif
+
 void NmosNode::restoreRoute(int input, bool video, bool enable, std::string const& domainId, std::string const& flowId, std::string const& senderId)
 {
     (void)enable;
@@ -220,6 +268,124 @@ bool uuidOk(std::string const& text)
 }
 } // namespace
 
+std::string NmosNode::tallyConnections() const
+{
+    auto list = web::json::value::array();
+    if (impl_->model == nullptr)
+    {
+        return "[]";
+    }
+    auto lock = impl_->model->read_lock();
+    for (int i = 1; i <= impl_->config.maxInputs; ++i)
+    {
+        for (bool const program : {true, false})
+        {
+            auto const id = us(impl_->ids.tallyReceiver(i, program));
+            auto const found = nmos::find_resource(impl_->model->connection_resources, id);
+            if (found == impl_->model->connection_resources.end() || !found->data.has_field(U("active")))
+            {
+                continue;
+            }
+            auto const& active = found->data.at(U("active"));
+            if (!active.has_field(U("master_enable")) || !active.at(U("master_enable")).is_boolean() || !active.at(U("master_enable")).as_bool())
+            {
+                continue;
+            }
+            auto item = web::json::value::object();
+            item[U("receiver_id")] = web::json::value::string(id);
+            item[U("active")] = active;
+            web::json::push_back(list, std::move(item));
+        }
+    }
+    return su(list.serialize());
+}
+
+std::vector<std::string> NmosNode::restoreTallyConnections(std::string const& json)
+{
+    std::vector<std::string> warnings;
+    if (impl_->model == nullptr)
+    {
+        return warnings;
+    }
+    std::map<utility::string_t, web::json::value> wanted;
+    try
+    {
+        auto const list = web::json::value::parse(us(json));
+        if (list.is_array())
+        {
+            for (auto const& item : list.as_array())
+            {
+                if (item.has_field(U("receiver_id")) && item.at(U("receiver_id")).is_string() && item.has_field(U("active")) && item.at(U("active")).is_object())
+                {
+                    wanted[item.at(U("receiver_id")).as_string()] = item.at(U("active"));
+                }
+            }
+        }
+    }
+    catch (std::exception const& ex)
+    {
+        warnings.push_back(std::string("tally connections: ") + ex.what());
+        return warnings;
+    }
+    std::vector<Impl::SubUpdate> updates;
+    {
+        auto lock = impl_->model->write_lock();
+        for (int i = 1; i <= impl_->config.maxInputs; ++i)
+        {
+            for (bool const program : {true, false})
+            {
+                auto const id = us(impl_->ids.tallyReceiver(i, program));
+                auto const connection = nmos::find_resource(impl_->model->connection_resources, id);
+                auto const resource = nmos::find_resource(impl_->model->node_resources, id);
+                if (connection == impl_->model->connection_resources.end() || resource == impl_->model->node_resources.end())
+                {
+                    continue;
+                }
+                auto const it = wanted.find(id);
+                bool const enabledHere = connection->data.has_field(U("active")) && connection->data.at(U("active")).has_field(U("master_enable")) &&
+                                         connection->data.at(U("active")).at(U("master_enable")).is_boolean() &&
+                                         connection->data.at(U("active")).at(U("master_enable")).as_bool();
+                if (it == wanted.end() && !enabledHere)
+                {
+                    continue;
+                }
+                auto active = it != wanted.end() ? it->second : connection->data.at(U("active"));
+                if (it == wanted.end())
+                {
+                    active[U("master_enable")] = web::json::value::boolean(false);
+                }
+                nmos::modify_resource(impl_->model->connection_resources, id, [&](nmos::resource& changed) {
+                    changed.data[U("active")] = active;
+                    auto staged = active;
+                    staged[U("activation")] = web::json::value_of({{U("mode"), web::json::value::null()}, {U("requested_time"), web::json::value::null()},
+                        {U("activation_time"), web::json::value::null()}});
+                    changed.data[U("staged")] = staged;
+                });
+                auto const changed = nmos::find_resource(impl_->model->connection_resources, id);
+                if (impl_->tallyReceivers && changed != impl_->model->connection_resources.end())
+                {
+                    impl_->tallyReceivers->activated(*resource, *changed);
+                }
+                std::string sender;
+                if (active.has_field(U("sender_id")) && active.at(U("sender_id")).is_string())
+                {
+                    sender = su(active.at(U("sender_id")).as_string());
+                }
+                bool const enable = active.has_field(U("master_enable")) && active.at(U("master_enable")).is_boolean() && active.at(U("master_enable")).as_bool();
+                updates.push_back(Impl::SubUpdate{su(id), sender, enable && !sender.empty()});
+                logInfo("nmos_tally_restored", {{"receiver", su(id)}, {"enable", enable ? "true" : "false"}});
+            }
+        }
+        impl_->model->notify();
+    }
+    std::lock_guard lock{impl_->pendingMu};
+    for (auto& update : updates)
+    {
+        impl_->pending.push_back(std::move(update));
+    }
+    return warnings;
+}
+
 void NmosNode::start()
 {
     if (!impl_->config.nmosEnable)
@@ -257,8 +423,12 @@ void NmosNode::start()
             }
             if (!impl_->config.nmosRegistryAddress.empty())
             {
-                settings[U("registry_address")] = web::json::value::string(us(impl_->config.nmosRegistryAddress));
-                settings[U("registration_port")] = impl_->config.nmosRegistryPort;
+                // A standby doesn't register (startRegistration() adds the registry).
+                if (!impl_->deferred)
+                {
+                    settings[U("registry_address")] = web::json::value::string(us(impl_->config.nmosRegistryAddress));
+                    settings[U("registration_port")] = impl_->config.nmosRegistryPort;
+                }
                 if (!impl_->config.nmosQueryAddress.empty())
                 {
                     settings[U("query_address")] = web::json::value::string(us(impl_->config.nmosQueryAddress));
@@ -286,6 +456,16 @@ void NmosNode::start()
                         nmos::details::resolve_auto(leg, U("connection_authorization"), [] { return web::json::value::boolean(false); });
                     })
                     .on_set_transportfile([](nmos::resource const&, nmos::resource const&, web::json::value& transportFile) { transportFile = web::json::value::null(); })
+                    .on_validate_connection_resource_patch([this](nmos::resource const&, nmos::resource const&, web::json::value const&, slog::base_gate&) {
+                        // Handover: no connection changes while a standby, frozen or handed over.
+                        if (impl_->refuses)
+                        {
+                            if (char const* why = impl_->refuses())
+                            {
+                                throw std::runtime_error(why);
+                            }
+                        }
+                    })
                     .on_connection_activated([this](nmos::resource const& resource, nmos::resource const& connection) {
                         // IS-07 tally receivers (Livemotion): their own glue subscribes them.
                         if (impl_->tallyReceivers && impl_->tallyReceivers->activated(resource, connection))
@@ -633,7 +813,9 @@ void NmosNode::start()
                 }
                 nodeModel.notify();
             }
-            if (!impl_->config.nmosRegistryAddress.empty())
+            // A node that never registered (a standby) leaves the registry alone: the node id there
+            // is the other process's.
+            if (!impl_->config.nmosRegistryAddress.empty() && (!impl_->deferred || impl_->registrationStarted.load()))
             {
                 auto const url = "http://" + impl_->config.nmosQueryAddress + ":" + std::to_string(impl_->config.nmosQueryPort) +
                                  "/x-nmos/query/v1.3/nodes/" + impl_->ids.node;

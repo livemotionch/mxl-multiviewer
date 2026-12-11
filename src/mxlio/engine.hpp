@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -24,6 +25,25 @@ struct RouteState
     std::string senderId;
 };
 
+// The registry label of an input's routed sender (the caption of its tiles) and the key it
+// belongs to: the sender id, or "flow:<id>" (labelMain).
+struct SenderLabelState
+{
+    int input = 1;
+    std::string key;
+    std::string label;
+
+    bool operator==(SenderLabelState const&) const = default;
+};
+}
+
+namespace mxl_handover
+{
+class Handover;
+}
+
+namespace mv
+{
 class Engine
 {
 public:
@@ -51,6 +71,21 @@ public:
     // feedWelcome(h) is the hello and the newest layout and state of head h for a new client.
     void setFeedSink(std::function<void(int head, std::string const& data, bool binary)> sink);
     [[nodiscard]] std::string feedWelcome(int head) const;
+
+    // Livemotion, updates without interruption (src/app/handover.hpp). Set before start(): each
+    // head writes the grains `handover` says (in head 1's grain index), draws the others while it
+    // warms (into nothing: no grain, no GPU copy, no preview) and tells it when it is ready. A
+    // standby and a function that handed over don't save routes.json. Null: always writes.
+    void setHandover(mxl_handover::Handover* handover);
+    // The grain head 1 is at (the handover's index).
+    [[nodiscard]] std::uint64_t handoverIndex() const;
+    // The state is in: ready once every head drew warm frames and its overlay since now.
+    void handoverWarmUp();
+    // Sender labels of the routed inputs, and the same set again (a standby taking over).
+    [[nodiscard]] std::vector<SenderLabelState> senderLabels() const;
+    void setSenderLabels(std::vector<SenderLabelState> const& labels);
+    // Writes routes.json now (a standby that took over).
+    void saveRoutes();
 
 private:
     struct Impl;

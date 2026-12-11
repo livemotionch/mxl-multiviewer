@@ -105,6 +105,9 @@ jobs:
           chmod +x tests/integration/tally_is07.sh tests/integration/fake_is07_source.py
           MXL_LIB_DIR=/opt/mxl/lib tests/integration/tally_is07.sh build/mxl-multiviewer build/mxl-mv-writer build/mxl-mv-sample
 
+      - name: Integration (update without interruption)
+        run: LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/handover.py build
+
       - name: Integration (WebRTC preview)
         run: |
           curl -fsSL -o /tmp/mediamtx.tgz https://github.com/bluenviron/mediamtx/releases/download/v1.20.1/mediamtx_v1.20.1_linux_amd64.tar.gz

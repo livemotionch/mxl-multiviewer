@@ -69,6 +69,7 @@ add_library(mv-core STATIC
     src/media/image.cpp
     src/media/imagestore.cpp
     src/app/runtime.cpp
+    src/app/handover.cpp
     src/media/preview.cpp
     src/ops/child.cpp
     src/ops/mediamtx.cpp
@@ -110,6 +111,7 @@ if(MV_BUILD_TESTS)
         tests/unit/test_compose.cpp
         tests/unit/test_feed.cpp
         tests/unit/test_tally.cpp
+        tests/unit/test_handover.cpp
     )
     target_include_directories(unit-tests PRIVATE src third_party)
     target_link_libraries(unit-tests PRIVATE mv-core)
@@ -235,6 +237,9 @@ if(mxl_FOUND)
     # Livemotion 1.5.1-lm.3: two flows grain by grain (tests/integration/gpu_flows.sh).
     add_executable(mxl-mv-compare tests/tools/compare_flows.cpp)
     target_link_libraries(mxl-mv-compare PRIVATE mxl::mxl)
+    # Livemotion (handover): every grain of a flow, hashed (tests/integration/handover.py).
+    add_executable(mxl-mv-sums tests/tools/grain_sums.cpp)
+    target_link_libraries(mxl-mv-sums PRIVATE mxl::mxl)
     add_executable(mxl-mv-sample tests/tools/sample_flow.cpp)
     target_link_libraries(mxl-mv-sample PRIVATE mxl::mxl)
     target_compile_features(mxl-mv-sample PRIVATE cxx_std_20)

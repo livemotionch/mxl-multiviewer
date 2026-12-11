@@ -94,6 +94,8 @@ The MediaMTX ports are only open with `MV_PREVIEW_MODE=webrtc` and no `PREVIEW_P
 | GET | `/livez` |
 | GET | `/readyz` |
 | GET | `/metrics` |
+| GET | `/api/v1/handover` (Livemotion: updates without interruption, below) |
+| POST | `/api/v1/handover/{freeze,load,release,activate,register,abort}` |
 
 `GET /api/v1/config/export` returns one JSON document (`version`, `secrets`, `settings`, `layouts`, `routes`). This process has no secrets, so `secrets` is false and nothing is left out. `POST /api/v1/config/import` restores that document. Settings set by the environment are skipped (listed in `skipped`). Routes in the file apply on the next start.
 
@@ -174,6 +176,7 @@ Precedence is environment, then `MV_CONFIG_FILE` (one flat JSON object of string
 | `LOG_LEVEL` | `info` | no |
 | `LOG_FORMAT` | `json` | yes |
 | `SHUTDOWN_TIMEOUT_S` | `10` | yes |
+| `LM_HANDOVER` | empty (`standby`: start as a standby, see Updates without interruption) | yes |
 
 Per head `h` from 2 to 4, `MV_OUT<h>_FORMAT`, `MV_OUT<h>_LAYOUT`, `MV_OUT<h>_AUDIO_FOLLOW`, and `MV_OUT<h>_AUDIO_CHANNELS` override the unscoped keys. `MV_OUT1_*` is accepted for head 1. Meanings are in `SPECIFICATION.md` §9.
 
@@ -211,6 +214,15 @@ On the CUDA backend the image uses [libmxl-gpu](https://github.com/livemotionch/
 - Hosts run one `mxl-gpu-agent` (`--runtime nvidia --gpus all`, the MXL root mounted) for the input copies; without it the inputs simply stay on the host path. `tests/integration/gpu_flows.sh` is the GPU host test.
 
 `docker/docker-compose.gpu.yaml` is the Compose form of that (`--gpus` via a device reservation). `deploy/mxl-multiviewer-gpu.yaml` is the Kubernetes form (`runtimeClassName: nvidia`, `nvidia.com/gpu: 1`). `deploy/mxl-multiviewer.yaml` does not request a GPU; `auto` stays on CPU. `MV_BACKEND=cuda` with no device exits 75. `MV_BACKEND=cuda` on a binary built without nvcc (the CI job, not the image) exits 78.
+
+### Updates without interruption (Livemotion, `LM_HANDOVER`)
+
+The orchestrator of lm-mxl-stack moves a running multiviewer to another version without a missing grain (lm-mxl-stack `docs/function-handover.md`; the state machine and routes are [mxl-handover](https://github.com/livemotionch/mxl-handover) v0.2.0, vendored as `third_party/mxl_handover/`).
+
+- It starts the new version next to the running one with `LM_HANDOVER=standby`, the same `NMOS_SEED`, output domain, `MV_STATE_DIR` and volumes, and web, NMOS and TSL ports of its own. The standby opens the same output flows (MXL lets several writers hold a flow) and reads its inputs, but writes no grain, publishes no GPU copy or preview, runs its NMOS APIs without registering, saves nothing and answers 503 (`Retry-After: 1`) to anything but a GET or the handover (IS-05 PATCHes too). With nobody else writing head 1's video flow it starts active.
+- `POST /api/v1/handover/freeze` on the running one refuses control from then on and answers the snapshot: the layout book, per head layout, overlay mode, audio follow and format, the tally per input (TSL, `PUT /api/v1/tally`, IS-07), the sender labels, the routes and the IS-07 tally receivers' connections. `load` gives it to the standby, which then draws every frame into nothing and is `ready` once every head drew warm frames and its overlay. `release {at}` / `activate {at}`: the old one writes the grains below `at`, the new one from `at` (head 1's grain index). The old one is stopped (it leaves `layouts.json`, `routes.json` and the output domain alone and deregisters), then `register` registers the new one with the same ids.
+- Browser-drawn overlays (`overlay: none`) come from the head feed of the process a browser is connected to: a standby's feed describes the grains it draws once loaded, the same ones the old one writes; a browser connected to the old one reconnects (to the new port, through the entry point) when the old one stops, and its overlay waits for the feed meanwhile.
+- `tests/integration/handover.py` is the end-to-end test (two processes on real flows).
 
 ### Web UI
 
@@ -300,6 +312,7 @@ MXL_LIB_DIR=/opt/mxl/lib tests/integration/mosaic.sh \
   build/mxl-multiviewer build/mxl-mv-writer build/mxl-mv-sample
 MXL_LIB_DIR=/opt/mxl/lib MEDIAMTX_BIN=/path/to/mediamtx tests/integration/preview.sh build/mxl-multiviewer
 tests/nmos/amwa.sh   # IS-04-01, IS-05-01, IS-05-02; needs Docker, not default CI
+LD_LIBRARY_PATH=/opt/mxl/lib python3 tests/integration/handover.py build   # Livemotion: update without interruption
 ```
 
 Hardware targets are in `docs/performance.md`. They have not been measured on an A4000, an L4, or a Precision 3930-class CPU yet. A lab run on an NVIDIA A16 (2026-10-03) misses them; the numbers and the profile are in that file. Without a GPU, 16 inputs → 1080p50 keep real time on about 6 cores of a 2× Xeon Gold 6136 (1.1.2, same file).
@@ -310,4 +323,4 @@ Hardware targets are in `docs/performance.md`. They have not been measured on an
 
 ## License
 
-Apache-2.0. Vendored `third_party/doctest`, `picojson`, `stb`, and `font8x8_basic.h` keep their own notices. DejaVu Sans in `third_party/dejavu/` is under its own license. Blend2D 0.21.2 and the asmjit it ships are fetched at configure time and linked statically. Image tiles link the system libraries libcurl (curl licence, MIT-style) and libwebp with libwebpdemux (BSD-3-Clause). The WebRTC preview links the system FFmpeg libraries (LGPL; Ubuntu builds them with x264, so the image's libraries are GPL-2.0-or-later). The image carries the MediaMTX binary (MIT, licence in `/usr/share/doc/mediamtx/LICENSE`).
+Apache-2.0. Vendored `third_party/doctest`, `picojson`, `stb`, `font8x8_basic.h`, and `mxl_handover` (MIT OR Apache-2.0) keep their own notices. DejaVu Sans in `third_party/dejavu/` is under its own license. Blend2D 0.21.2 and the asmjit it ships are fetched at configure time and linked statically. Image tiles link the system libraries libcurl (curl licence, MIT-style) and libwebp with libwebpdemux (BSD-3-Clause). The WebRTC preview links the system FFmpeg libraries (LGPL; Ubuntu builds them with x264, so the image's libraries are GPL-2.0-or-later). The image carries the MediaMTX binary (MIT, licence in `/usr/share/doc/mediamtx/LICENSE`).

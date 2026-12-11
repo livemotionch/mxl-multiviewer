@@ -1,3 +1,4 @@
+#include "app/handover.hpp"
 #include "app/runtime.hpp"
 #include "config/store.hpp"
 #include "layout/book.hpp"
@@ -10,6 +11,7 @@
 #include "media/feed.hpp"
 #include "media/preview.hpp"
 #include "media/publisher.hpp"
+#include "nmos/ids.hpp"
 #include "ops/child.hpp"
 #include "ops/mediamtx.hpp"
 #include "ops/metrics.hpp"
@@ -32,6 +34,8 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 
@@ -109,11 +113,30 @@ int main(int argc, char** argv)
             mv::logError("config", {{"error", "MV_BACKEND=cuda but this binary has no CUDA backend"}});
             return 78;
         }
-        std::filesystem::create_directories(config.stateDir);
-        store.ensureFile(config.stateDir + "/config.json");
         mv::RuntimeModel runtime(config);
+        // Updates without interruption (Livemotion, src/app/handover.hpp): with LM_HANDOVER=standby
+        // and another process writing head 1's video flow, this one is a standby: it opens the
+        // same flows but writes no grain, doesn't register in NMOS, doesn't save its state and
+        // refuses control until it is told to take over.
+        mxl_handover::logger() = [](bool warning, std::string const& message) {
+            if (warning)
+            {
+                mv::logWarn("handover", {{"message", message}});
+            }
+            else
+            {
+                mv::logInfo("handover", {{"message", message}});
+            }
+        };
+        mxl_handover::Handover handover{
+            mxl_handover::Handover::at_start(config.outputDomainDir, mv::makeNmosIds(config.nmosSeed).videoFlow(1, runtime.headFormat(1).token()))};
+        std::filesystem::create_directories(config.stateDir);
+        if (!handover.is_standby())
+        {
+            store.ensureFile(config.stateDir + "/config.json");
+        }
         auto layoutsPath = config.layoutsFile.empty() ? config.stateDir + "/layouts.json" : config.layoutsFile;
-        mv::LayoutBookStore layouts(config.maxInputs, config.activeLayout, layoutsPath);
+        mv::LayoutBookStore layouts(config.maxInputs, config.activeLayout, layoutsPath, [&handover] { return handover.owns_state(); });
         // A head starts on a layout set in the environment, else its start layout, else its
         // saved layout, else MV_OUT<h>_LAYOUT, else the book's active layout (SPECIFICATION.md §6.1).
         for (int head = 1; head <= config.outputs; ++head)
@@ -131,9 +154,15 @@ int main(int argc, char** argv)
         auto const preview = mv::previewPlan(config);
         auto const mosaic = preview.webrtc ? std::make_unique<mv::PreviewMosaic>(config.outputs) : nullptr;
         mv::Engine engine(config, runtime, layouts, metrics, images);
+        engine.setHandover(&handover);
         mv::NmosNode node(config, [&](int input, bool video, bool enable, std::string domain, std::string flow, std::string sender) {
             engine.setRoute(input, video, enable, std::move(domain), std::move(flow), std::move(sender));
         });
+        if (handover.is_standby())
+        {
+            node.deferRegistration();
+        }
+        node.setControlGuard([&handover] { return handover.refuses_control(); });
         // IS-07 tally (Livemotion, §7): Program → right lamp red, Preview → left lamp green; the
         // composer stamps the change with the first grain it composes with it (feed `state`).
         node.setTallyCallback([&](int input, lm::tally::Kind kind, bool value, lm::tally::Link link, std::int64_t originNs, std::int64_t creationNs) {
@@ -153,6 +182,27 @@ int main(int argc, char** argv)
         engine.setFlowCallback([&](int head, std::string const& videoFlow, std::string const& audioFlow, mv::VideoFormat const& format) {
             node.updateOutputFlow(head, videoFlow, audioFlow, format);
         });
+        // Every control request (the HTTP handler) and the handover's snapshot take this lock.
+        std::mutex control;
+        mv::HandoverHooks hooks;
+        hooks.grainIndex = [&engine] { return engine.handoverIndex(); };
+        hooks.routes = [&engine] { return engine.routes(); };
+        hooks.applyRoute = [&engine, &node](mv::RouteState const& route) {
+            engine.setRoute(route.input, route.video, route.enable, route.domainId, route.flowId, route.senderId);
+            node.restoreRoute(route.input, route.video, route.enable, route.domainId, route.flowId, route.senderId);
+        };
+        hooks.labels = [&engine] { return engine.senderLabels(); };
+        hooks.setLabels = [&engine](std::vector<mv::HandoverLabel> const& labels) { engine.setSenderLabels(labels); };
+        hooks.tallyConnections = [&node] { return node.tallyConnections(); };
+        hooks.restoreTallyConnections = [&node](std::string const& json) { return node.restoreTallyConnections(json); };
+        hooks.warmUp = [&engine] { engine.handoverWarmUp(); };
+        hooks.registerNmos = [&node, &layouts, &engine] {
+            // The state is this process's now: its files as it runs.
+            layouts.persist();
+            engine.saveRoutes();
+            node.startRegistration();
+        };
+        mv::MultiviewerFunction function(config, runtime, layouts, control, std::move(hooks));
         mv::Api api(config, store, layouts, runtime, metrics);
         api.setImages(images);
 #ifdef MV_HAS_UI
@@ -160,8 +210,12 @@ int main(int argc, char** argv)
 #endif
         metrics.set("preview_mode", {{"mode", "jpeg"}}, preview.jpeg ? 1 : 0);
         metrics.set("preview_mode", {{"mode", "webrtc"}}, preview.webrtc ? 1 : 0);
+        // The preview publisher and the own MediaMTX belong to the process whose flows they are:
+        // a standby starts them when it takes over, one that handed over stops them (main loop).
         std::unique_ptr<mv::PreviewPublisher> publisher;
+        std::mutex publisherMu;
         mv::ChildProcess mediamtx("mediamtx");
+        bool mediamtxStarted = false;
         if (preview.webrtc)
         {
             engine.setPreviewMosaic(mosaic.get());
@@ -169,8 +223,7 @@ int main(int argc, char** argv)
             metrics.set("preview_publish_mode", {{"mode", "shared"}}, preview.ownMediamtx ? 0 : 1);
             mv::logInfo("preview", {{"mode", "webrtc"}, {"publish", preview.ownMediamtx ? "own" : "shared"}, {"url", preview.publishUrl}});
         }
-        if (preview.ownMediamtx)
-        {
+        auto const startMediamtx = [&] {
             // Own mode: the image's MediaMTX runs as a supervised child with the generated config.
             auto const path = config.stateDir + "/mediamtx.yml";
             std::ofstream yml(path, std::ios::binary | std::ios::trunc);
@@ -178,11 +231,18 @@ int main(int argc, char** argv)
             if (!yml.flush())
             {
                 mv::logError("mediamtx_config_failed", {{"path", path}});
-                return 75;
+                return false;
             }
             mediamtx.start({"mediamtx", path});
+            mediamtxStarted = true;
+            return true;
+        };
+        if (preview.ownMediamtx && !handover.is_standby() && !startMediamtx())
+        {
+            return 75;
         }
         api.setPreviewStatus([&] {
+            std::lock_guard lock{publisherMu};
             auto status = publisher ? publisher->status() : mv::PreviewStatus{};
             status.mediamtxRunning = mediamtx.running();
             status.mediamtxRestarts = mediamtx.restarts();
@@ -202,6 +262,33 @@ int main(int argc, char** argv)
                 node.restoreRoute(route.input, route.video, route.enable, route.domainId, route.flowId, route.senderId);
             }
             http.start(config.webPort, [&](mv::HttpRequest const& request) {
+                // The handover first: its routes, and control refused while a standby, frozen or
+                // handed over (503, Retry-After).
+                auto const reply = [](mxl_handover::Response const& answer) {
+                    mv::HttpResponse response;
+                    response.status = answer.status;
+                    response.contentType = "application/json";
+                    response.body = answer.body;
+                    if (answer.retry_after)
+                    {
+                        response.headers.emplace_back("Retry-After", "1");
+                    }
+                    return response;
+                };
+                if (auto const refused = mxl_handover::guard(handover, request.method, request.path); refused.handled)
+                {
+                    return reply(refused);
+                }
+                if (auto const answer = mxl_handover::handle(handover, function, request.method, request.path, request.body); answer.handled)
+                {
+                    return reply(answer);
+                }
+                bool const mutating = request.method != "GET" && request.method != "HEAD" && request.method != "OPTIONS";
+                std::unique_lock<std::mutex> controlLock{control, std::defer_lock};
+                if (mutating)
+                {
+                    controlLock.lock();
+                }
                 if (!config.webEnable && (request.path == "/" || request.path == "/index.html" || request.path == "/preview.jpg"))
                 {
                     mv::HttpResponse hidden;
@@ -247,12 +334,6 @@ int main(int argc, char** argv)
                 }
                 return api.handle(request);
             });
-            if (preview.webrtc && config.previewFps > 0)
-            {
-                // NVENC in the compositor's CUDA context on the CUDA backend.
-                publisher = std::make_unique<mv::PreviewPublisher>(*mosaic, preview.publishUrl, config.previewFps, engine.usesCuda());
-                publisher->start([&metrics](double seconds) { metrics.observe("preview_encode_seconds", {}, seconds); });
-            }
         }
         catch (mv::ConfigError const& ex)
         {
@@ -276,6 +357,39 @@ int main(int argc, char** argv)
         {
             runtime.setNmosUp(node.registered());
             metrics.set("nmos_registry_up", {}, runtime.nmosUp() ? 1 : 0);
+            // The preview goes with the flows: started once this process writes them (at once, or
+            // a standby that took over), stopped once it handed them over.
+            bool const ownsFlows = !handover.is_standby() && !handover.is_releasing();
+            if (ownsFlows && preview.ownMediamtx && !mediamtxStarted)
+            {
+                startMediamtx();
+            }
+            if (ownsFlows && preview.webrtc && config.previewFps > 0 && !publisher)
+            {
+                // NVENC in the compositor's CUDA context on the CUDA backend.
+                auto started = std::make_unique<mv::PreviewPublisher>(*mosaic, preview.publishUrl, config.previewFps, engine.usesCuda());
+                started->start([&metrics](double seconds) { metrics.observe("preview_encode_seconds", {}, seconds); });
+                std::lock_guard lock{publisherMu};
+                publisher = std::move(started);
+            }
+            if (handover.is_releasing() && std::string_view{handover.phase()} == "released" && (publisher || mediamtxStarted))
+            {
+                std::unique_ptr<mv::PreviewPublisher> stopped;
+                {
+                    std::lock_guard lock{publisherMu};
+                    stopped = std::move(publisher);
+                }
+                if (stopped)
+                {
+                    stopped->stop();
+                }
+                if (mediamtxStarted)
+                {
+                    mediamtx.stop();
+                    mediamtxStarted = false;
+                }
+                mv::logInfo("handover_preview_released", {});
+            }
             if (publisher)
             {
                 auto const status = publisher->status();
@@ -325,9 +439,16 @@ int main(int argc, char** argv)
             publisher->stop();
         }
         engine.stop();
+        // A standby never registered (the ids are the running one's): its node leaves the
+        // registry alone; one that handed over deregisters as usual.
         node.stop();
         mediamtx.stop();
-        if (config.cleanupOnExit)
+        if (!handover.owns_state())
+        {
+            // A standby, or handed over: the state files and the output domain are the other one's.
+            mv::logInfo("handover_leaving_state", {{"phase", handover.phase()}, {"message", "leaving the state and the output domain to the other multiviewer"}});
+        }
+        else if (config.cleanupOnExit)
         {
             engine.removeOwnDomain();
         }

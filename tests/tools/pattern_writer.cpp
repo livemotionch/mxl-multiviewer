@@ -87,10 +87,13 @@ int main(int argc, char** argv)
     int const y2 = std::stoi(arg(argc, argv, "--y2", "-1"));
     // A v210a flow (1.4.5) with this key (0 transparent .. 1023 opaque) on every pixel; progressive only.
     int const key = std::stoi(arg(argc, argv, "--key", "-1"));
+    // Livemotion (handover test): a picture that changes every grain and repeats every N grains
+    // (by the grain index: the luma steps from --y), so grain i and i - N are the same.
+    int const moving = std::stoi(arg(argc, argv, "--moving", "0"));
     if (domain.empty() || flow.empty())
     {
         std::cerr << "usage: mxl-mv-writer --domain DIR --flow UUID [--width W --height H --rate N --y Y --cb Cb --cr Cr --y2 Y --interlace tff|bff "
-                     "--key K --audio-flow UUID]\n";
+                     "--key K --audio-flow UUID --moving N]\n";
         return 2;
     }
     bool const fields = interlace == "tff" || interlace == "bff";
@@ -98,6 +101,11 @@ int main(int argc, char** argv)
     if (!interlace.empty() && !fields)
     {
         std::cerr << "--interlace is tff or bff\n";
+        return 2;
+    }
+    if (moving < 0 || moving > 200 || (moving > 0 && (fields || key >= 0)))
+    {
+        std::cerr << "--moving is 1..200, progressive v210 only\n";
         return 2;
     }
     if (key > 1023 || (key >= 0 && fields))
@@ -154,6 +162,17 @@ int main(int argc, char** argv)
             std::memcpy(field[parity].data() + rowBytes * static_cast<std::size_t>(r), frame.data() + rowBytes * static_cast<std::size_t>(2 * r + parity), rowBytes);
         }
     }
+    // --moving: one frame per step, the lower half fixed at --y2 (or --y) so a tile shows an edge.
+    std::vector<std::vector<std::uint8_t>> steps(static_cast<std::size_t>(moving));
+    for (int step = 0; step < moving; ++step)
+    {
+        auto& picture = steps[static_cast<std::size_t>(step)];
+        picture.resize(fillBytes);
+        auto const luma = static_cast<std::uint16_t>(64 + (static_cast<int>(y) - 64 + step * 17) % 876);
+        packSolid(picture.data(), width, height / 2, luma, static_cast<std::uint16_t>(cb + step % 7), cr);
+        packSolid(picture.data() + rowBytes * static_cast<std::size_t>(height / 2), width, height - height / 2, static_cast<std::uint16_t>(y2 >= 0 ? y2 : y), cb,
+            cr);
+    }
     while (gRun.load())
     {
         auto const now = mxlGetCurrentIndex(&grainRate);
@@ -166,7 +185,9 @@ int main(int argc, char** argv)
         std::uint8_t* payload = nullptr;
         if (mxlFlowWriterOpenGrain(writer, index, &grain, &payload) == MXL_STATUS_OK && payload != nullptr)
         {
-            auto const& picture = fields ? field[static_cast<int>(index & 1u) ^ (bff ? 1 : 0)] : frame;
+            auto const& picture = fields       ? field[static_cast<int>(index & 1u) ^ (bff ? 1 : 0)]
+                                  : moving > 0 ? steps[static_cast<std::size_t>(index % static_cast<std::uint64_t>(moving))]
+                                               : frame;
             std::memcpy(payload, picture.data(), std::min<std::size_t>(picture.size(), grain.grainSize));
             grain.validSlices = grain.totalSlices;
             grain.flags = 0;

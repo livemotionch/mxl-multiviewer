@@ -24,6 +24,8 @@
 #include "util/taskpool.hpp"
 #include "version.hpp"
 
+#include <mxl_handover/mxl_handover.hpp>
+
 #include <mxl/flow.h>
 #include <mxl/mxl.h>
 #include <mxl/time.h>
@@ -69,6 +71,15 @@ constexpr std::uint64_t kGpuCopyWaitMaxNs = 10'000'000;
 // become the writer of its copy after that failed.
 constexpr std::uint32_t kGpuCopySlots = 8;
 constexpr std::uint64_t kGpuCopyRetryNs = 30'000'000'000;
+// Handover: a head that takes over a flow asks for its GPU copy without waiting for the one that
+// handed over to let go of it (the head would be late), again every 100 ms until it has it.
+constexpr std::uint64_t kGpuCopyTakeOverRetryNs = 100'000'000;
+// Handover: a standby is ready once every head drew this many frames with the state, its
+// overlay drawn, at the earliest this long after the state came (its readers follow new routes),
+// and its pictures loaded (or this long: a URL that doesn't answer gets NO IMAGE as on the other).
+constexpr int kWarmFrames = 10;
+constexpr std::int64_t kWarmMinMs = 500;
+constexpr std::int64_t kWarmImagesMaxMs = 8000;
 
 char const* gpuCopyReason(GpuFlowInput::Result result)
 {
@@ -406,6 +417,108 @@ struct Engine::Impl
     std::map<int, std::string> feedLayoutMsg;
     std::map<int, std::string> feedStateMsg;
 
+    // ---- Handover (Livemotion, src/app/handover.hpp) ----
+    // Null: this process writes every grain.
+    mxl_handover::Handover* handover = nullptr;
+    // Per head: the grain it composes (its own rate), whether its video flow is open, the last
+    // handover grain its written grains cover, warm frames since the state came, the warm-up an
+    // overlay was last drawn in, whether pictures of its image tiles are still loading.
+    struct HeadHandover
+    {
+        std::atomic<std::uint64_t> composing{0};
+        std::atomic<bool> writerOpen{false};
+        std::atomic<std::uint64_t> doneThrough{0};
+        std::atomic<int> warmFrames{0};
+        std::atomic<std::uint64_t> overlayWarmUp{0};
+        std::atomic<bool> imagesPending{false};
+    };
+    std::unique_ptr<HeadHandover[]> headHandover;
+    // Bumped by every load (handoverWarmUp); 0 before the first.
+    std::atomic<std::uint64_t> warmUp{0};
+    std::atomic<std::int64_t> warmUpSinceMs{0};
+    // Head 1's grain rate when the engine started: the handover's index.
+    mxlRational handoverRate{50, 1};
+
+    HeadHandover& headState(int head) { return headHandover[static_cast<std::size_t>(head - 1)]; }
+
+    // Grain `index` of a head at `rate` as a grain of the handover's index (head 1's): the same on
+    // both sides, so every grain of every head is written by exactly one of them.
+    std::uint64_t handoverIndexOf(mxlRational const& rate, std::uint64_t index) const
+    {
+        if (rate.numerator == handoverRate.numerator && rate.denominator == handoverRate.denominator)
+        {
+            return index;
+        }
+        return mxlTimestampToIndex(&handoverRate, mxlIndexToTimestamp(&rate, index));
+    }
+
+    // Whether this process writes grain `index` of a head at `rate`.
+    bool writesGrain(mxlRational const& rate, std::uint64_t index) const
+    {
+        return handover == nullptr || handover->writes(handoverIndexOf(rate, index));
+    }
+
+    // The flows are this process's (not a standby's, not handed over): GPU copies, preview.
+    bool ownsFlows() const
+    {
+        return handover == nullptr || (!handover->is_standby() && !handover->is_releasing());
+    }
+
+    // The overlay threads draw: for the heads written, or a warm standby.
+    bool overlayWanted() const
+    {
+        return handover == nullptr || handover->owns_state() || handover->warms();
+    }
+
+    // A head wrote a grain whose time runs up to handover grain `through`: the handover's
+    // last written grain is the lowest every head with an open flow has covered.
+    void headWrote(int head, std::uint64_t through)
+    {
+        if (handover == nullptr)
+        {
+            return;
+        }
+        headState(head).doneThrough.store(through, std::memory_order_relaxed);
+        std::uint64_t low = UINT64_MAX;
+        for (int h = 1; h <= config.outputs; ++h)
+        {
+            auto const& state = headState(h);
+            if (state.writerOpen.load(std::memory_order_relaxed))
+            {
+                low = std::min(low, state.doneThrough.load(std::memory_order_relaxed));
+            }
+        }
+        if (low != UINT64_MAX && low != 0)
+        {
+            handover->wrote(low);
+        }
+    }
+
+    // Ready to take over: every head's flow open; once loaded, every head warm and its overlay
+    // drawn with the state.
+    void updateHandoverReady()
+    {
+        if (handover == nullptr || !handover->is_standby())
+        {
+            return;
+        }
+        bool ready = true;
+        auto const warm = warmUp.load();
+        auto const since = steadyMs() - warmUpSinceMs.load();
+        for (int h = 1; h <= config.outputs && ready; ++h)
+        {
+            auto const& state = headState(h);
+            ready = state.writerOpen.load();
+            if (ready && warm != 0)
+            {
+                bool const overlay = !runtime.headOverlayBurned(h) ||
+                                     (state.overlayWarmUp.load() == warm && (!state.imagesPending.load() || since >= kWarmImagesMaxMs));
+                ready = state.warmFrames.load() >= kWarmFrames && overlay && since >= kWarmMinMs;
+            }
+        }
+        handover->set_ready(ready);
+    }
+
     explicit Impl(Config cfg, RuntimeModel& runtimeIn, LayoutBookStore& layoutsIn, Metrics& metricsIn, ImageStore& imagesIn)
         : config(std::move(cfg))
         , runtime(runtimeIn)
@@ -438,6 +551,7 @@ struct Engine::Impl
             ring = std::make_shared<AudioRing>();
         }
         senderLabels.resize(static_cast<std::size_t>(config.maxInputs));
+        headHandover = std::make_unique<HeadHandover[]>(static_cast<std::size_t>(std::max(1, config.outputs)));
     }
 
     // Labels, tally, slates and alarms of the inputs a layout shows (§6.5 state).
@@ -1807,13 +1921,17 @@ struct Engine::Impl
     }
 
     // The overlay items of one head (UMD, tally, meters, alarms, slates, clocks), from
-    // input snapshots and runtime state only, so the overlay thread can build them.
-    std::vector<OverlayTile> overlayTiles(Layout const& layout, VideoFormat const& format)
+    // input snapshots and runtime state only, so the overlay thread can build them. Clocks,
+    // timecode and animated pictures show `drawTai` (the TAI time of the grain the overlay is
+    // for; 0: now), so two processes drawing the same grain draw the same time (handover).
+    // `pendingImages`: set when a picture of an image tile is still loading.
+    std::vector<OverlayTile> overlayTiles(Layout const& layout, VideoFormat const& format, std::uint64_t drawTai = 0, bool* pendingImages = nullptr)
     {
         auto const& tiles = layout.tiles;
         std::vector<OverlayTile> drawn;
         auto const inputs = runtime.inputs();
         auto const now = mxlGetTime();
+        auto const shownTai = drawTai != 0 ? drawTai : now;
         // The composer shows a grain until it is older than MV_HOLD_MS at its read point.
         std::uint64_t const frameNs = 1000000000ull * static_cast<std::uint64_t>(std::max(1, format.rateDen)) / static_cast<std::uint64_t>(std::max(1, format.rateNum));
         std::uint64_t const staleNs = static_cast<std::uint64_t>(config.holdMs) * 1000000ull + frameNs * static_cast<std::uint64_t>(config.inputOffsetGrains);
@@ -1929,19 +2047,28 @@ struct Engine::Impl
                 item.image = picture.image;
                 if (picture.image != nullptr)
                 {
-                    item.imageFrame = imageFrameAt(picture.image->delaysMs, steadyMs());
+                    // On the TAI clock, so every process shows the same frame of an animation.
+                    item.imageFrame = imageFrameAt(picture.image->delaysMs, static_cast<std::int64_t>(shownTai / 1000000ull));
                 }
                 else if (!picture.error.empty())
                 {
                     item.slate = "NO IMAGE";
                     item.slateLabel = picture.error;
                 }
+                else if (pendingImages != nullptr)
+                {
+                    *pendingImages = true;
+                }
             }
             if (tile.content == TileContent::Clock)
             {
                 item.clock = true;
                 item.analogue = tile.clockStyle == ClockStyle::Analogue;
-                std::uint64_t const clockNs = tile.clockZone == ClockZone::Utc ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) : mxlGetTime();
+                // The time of the grain the overlay is for (the UTC clock as far from the system
+                // clock as that is from now).
+                std::uint64_t const utcNow = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+                std::uint64_t const clockNs = tile.clockZone == ClockZone::Utc ? utcNow + shownTai - now : shownTai;
                 std::time_t const sec = static_cast<std::time_t>(clockNs / 1000000000ull);
                 std::tm tm{};
                 if (tile.clockZone == ClockZone::Local)
@@ -1962,7 +2089,7 @@ struct Engine::Impl
                 int rateDen = 1;
                 if (parseRateToken(tile.timecodeRate, rateNum, rateDen))
                 {
-                    item.timecodeText = formatTimecode(mxlGetTime(), rateNum, rateDen);
+                    item.timecodeText = formatTimecode(shownTai, rateNum, rateDen);
                 }
             }
             drawn.push_back(std::move(item));
@@ -1997,6 +2124,13 @@ struct Engine::Impl
         };
         while (run.load())
         {
+            if (!overlayWanted())
+            {
+                // A standby before the state, or handed over: nothing is drawn.
+                sleepUntilDue(due);
+                continue;
+            }
+            auto const warm = warmUp.load();
             if (!runtime.headOverlayBurned(head))
             {
                 // Overlay "none" (§6.5): nothing to blend; the next "burned" draws afresh.
@@ -2018,12 +2152,22 @@ struct Engine::Impl
             {
                 overlay.resize(format.width, format.height);
             }
-            auto tiles = overlayTiles(shown, format);
+            // For the grain after the one the head composes: it blends this drawing next.
+            std::uint64_t drawTai = 0;
+            if (auto const composing = headState(head).composing.load(std::memory_order_relaxed); composing != 0)
+            {
+                mxlRational const rate{format.rateNum, format.rateDen};
+                drawTai = mxlIndexToTimestamp(&rate, composing + 1);
+            }
+            bool pendingImages = false;
+            auto tiles = overlayTiles(shown, format, drawTai, &pendingImages);
+            headState(head).imagesPending.store(pendingImages);
             bool const cpuKept = !useCuda.load() && last != nullptr && last->prepared != nullptr && last->width == overlay.width && last->height == overlay.height;
             if (cpuKept && tiles == lastTiles)
             {
                 // Nothing to draw differs (renderOverlay() is a function of the tiles): no clear,
                 // no drawing, no conversion.
+                headState(head).overlayWarmUp.store(warm);
                 sleepUntilDue(due);
                 continue;
             }
@@ -2035,6 +2179,7 @@ struct Engine::Impl
                 // The same drawing as last time (labels and borders change seldom): the CPU
                 // backend keeps the converted overlay it has, without copying or converting
                 // 8 MB again (most of this thread's time at 1080p).
+                headState(head).overlayWarmUp.store(warm);
                 sleepUntilDue(due);
                 continue;
             }
@@ -2063,6 +2208,7 @@ struct Engine::Impl
                 std::lock_guard<std::mutex> lock(overlayMu);
                 overlays[static_cast<std::size_t>(head - 1)] = std::move(frame);
             }
+            headState(head).overlayWarmUp.store(warm);
             sleepUntilDue(due);
         }
     }
@@ -2086,7 +2232,12 @@ struct Engine::Impl
         GpuFlowOutput gpuOut;
         std::string gpuOutError;
         std::uint64_t gpuOutRetryAt = 0;
-        auto openGpuCopy = [&](std::uint64_t lockTimeoutNs) {
+        // Handover: a standby (or one that handed over) doesn't publish the copy; it asks for it
+        // when it starts writing, without waiting (kGpuCopyTakeOverRetryNs).
+        bool gpuOutDeferred = false;
+        bool gpuOutTakeOver = false;
+        int gpuOutTakeOverTries = 0;
+        auto openGpuCopy = [&](std::uint64_t lockTimeoutNs, std::uint64_t retryNs = kGpuCopyRetryNs) {
             gpuOut.close();
             if (!gpuFlows || !useCuda.load() || videoWriter == nullptr)
             {
@@ -2105,7 +2256,7 @@ struct Engine::Impl
                 logError("gpu_copy_open_failed", {{"head", std::to_string(head)}, {"flow", videoFlow}, {"error", error}});
             }
             gpuOutError = error;
-            gpuOutRetryAt = mxlGetTime() + kGpuCopyRetryNs;
+            gpuOutRetryAt = mxlGetTime() + retryNs;
         };
         auto openWriters = [&] {
             gpuOut.close();
@@ -2139,11 +2290,20 @@ struct Engine::Impl
                     audioWriter = nullptr;
                 }
             }
+            headState(head).writerOpen.store(videoWriter != nullptr);
             if (onFlow)
             {
                 onFlow(head, videoFlow, audioWriter != nullptr ? audioFlow : std::string{}, format);
             }
-            openGpuCopy(1'000'000'000ull);
+            if (ownsFlows())
+            {
+                openGpuCopy(1'000'000'000ull);
+            }
+            else
+            {
+                gpuOutDeferred = gpuFlows;
+                gpuOutRetryAt = 0;
+            }
         };
         openWriters();
         std::string layoutToken = runtime.headLayout(head);
@@ -2183,11 +2343,19 @@ struct Engine::Impl
             auto const nowIndex = mxlGetCurrentIndex(&rate);
             if (nowIndex > index && nowIndex != MXL_UNDEFINED_INDEX)
             {
-                auto const skipped = nowIndex - index;
-                view.missed += skipped;
-                view.late += skipped;
-                metrics.inc("output_frames_missed_total", {{"head", std::to_string(head)}}, static_cast<double>(skipped));
-                metrics.inc("output_frames_late_total", {{"head", std::to_string(head)}}, static_cast<double>(skipped));
+                // Only grains this process was to write are missed (handover: not the other's).
+                std::uint64_t skipped = handover == nullptr ? nowIndex - index : 0;
+                for (auto i = index; handover != nullptr && i < nowIndex && i < index + 1000; ++i)
+                {
+                    skipped += writesGrain(rate, i) ? 1 : 0;
+                }
+                if (skipped > 0)
+                {
+                    view.missed += skipped;
+                    view.late += skipped;
+                    metrics.inc("output_frames_missed_total", {{"head", std::to_string(head)}}, static_cast<double>(skipped));
+                    metrics.inc("output_frames_late_total", {{"head", std::to_string(head)}}, static_cast<double>(skipped));
+                }
                 index = nowIndex;
             }
             auto const when = mxlIndexToTimestamp(&rate, index);
@@ -2210,6 +2378,32 @@ struct Engine::Impl
                 }
                 layoutToken = runtime.headLayout(head);
                 view.layout = layoutToken;
+            }
+            // Handover: whether this process writes this grain; else whether it draws it anyway
+            // (a warm standby: into nothing) or skips it (a standby before the state, or handed over).
+            headState(head).composing.store(index, std::memory_order_relaxed);
+            bool const writing = writesGrain(rate, index);
+            bool const warm = !writing && handover->warms();
+            if (!writing && gpuOut.isOpen() && handover->is_releasing())
+            {
+                // Handed over: the other one becomes the writer of the copy (taken again on abort).
+                gpuOut.close();
+                gpuOutRetryAt = 0;
+                gpuOutDeferred = true;
+                logInfo("gpu_copy_released", {{"head", std::to_string(head)}, {"flow", videoFlow}});
+            }
+            if (writing && gpuOutDeferred)
+            {
+                gpuOutDeferred = false;
+                gpuOutTakeOver = true;
+                gpuOutRetryAt = 1;
+            }
+            updateHandoverReady();
+            if (!writing && !warm)
+            {
+                runtime.touch();
+                ++index;
+                continue;
             }
             auto const started = std::chrono::steady_clock::now();
             auto layout = layouts.layout(layoutToken);
@@ -2340,8 +2534,8 @@ struct Engine::Impl
             // Compose straight into the open MXL grain; packedOut only when none is open.
             mxlGrainInfo outGrain{};
             std::uint8_t* outPayload = nullptr;
-            bool const grainOpen =
-                videoWriter != nullptr && mxlFlowWriterOpenGrain(videoWriter, index, &outGrain, &outPayload) == MXL_STATUS_OK && outPayload != nullptr;
+            bool const grainOpen = writing && videoWriter != nullptr && mxlFlowWriterOpenGrain(videoWriter, index, &outGrain, &outPayload) == MXL_STATUS_OK &&
+                                   outPayload != nullptr;
             std::uint8_t* const out = grainOpen ? outPayload : packedOut.data();
             bool cudaFrame = false;
             if (useCuda.load())
@@ -2420,9 +2614,12 @@ struct Engine::Impl
                 desc.v210RowBytes = static_cast<int>(v210RowBytes(format.width));
                 desc.v210OutIsGrain = grainOpen;
                 // MV_GPU_FLOWS: every committed grain also goes to its slot of the head's GPU copy.
-                if (gpuFlows && !gpuOut.isOpen() && gpuOutRetryAt != 0 && mxlGetTime() >= gpuOutRetryAt)
+                if (writing && gpuFlows && !gpuOut.isOpen() && gpuOutRetryAt != 0 && mxlGetTime() >= gpuOutRetryAt)
                 {
-                    openGpuCopy(200'000'000ull);
+                    // Taking over from another process: no wait for it to let go.
+                    openGpuCopy(gpuOutTakeOver ? 0 : 200'000'000ull, gpuOutTakeOver ? kGpuCopyTakeOverRetryNs : kGpuCopyRetryNs);
+                    // At most 5 s of quick tries, then every 30 s as after any failure.
+                    gpuOutTakeOver = gpuOutTakeOver && !gpuOut.isOpen() && ++gpuOutTakeOverTries < 50;
                 }
                 std::uint8_t* gpuSlot = nullptr;
                 if (gpuOut.isOpen() && grainOpen && outGrain.grainSize == gpuOut.grainSize())
@@ -2599,7 +2796,14 @@ struct Engine::Impl
                 }
                 metrics.set("compose_strips", {{"head", std::to_string(head)}}, strips);
             }
-            if (videoWriter != nullptr)
+            if (warm)
+            {
+                // Drawn into nothing (a warm standby): the feed still describes the grain, the same
+                // one the other process writes.
+                feedPush(FeedTick{head, index, outputTime, layout, layoutToken, format, withOverlay});
+                headState(head).warmFrames.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (writing && videoWriter != nullptr)
             {
                 if (grainOpen)
                 {
@@ -2618,7 +2822,7 @@ struct Engine::Impl
             }
             int const channels = runtime.headAudioChannels(head);
             int const follow = runtime.headAudioFollow(head);
-            if (audioWriter != nullptr && follow >= 1 && follow <= config.maxInputs && (channels == 2 || channels == 16))
+            if (writing && audioWriter != nullptr && follow >= 1 && follow <= config.maxInputs && (channels == 2 || channels == 16))
             {
                 auto const& ring = *rings[static_cast<std::size_t>(follow - 1)];
                 std::uint64_t const samples = std::max<std::uint64_t>(1, (48000ull * static_cast<std::uint64_t>(format.rateDen)) / static_cast<std::uint64_t>(std::max(1, format.rateNum)));
@@ -2662,15 +2866,20 @@ struct Engine::Impl
             view.backend = cudaFrame ? "cuda" : "cpu";
             view.composeMs = std::chrono::duration<double, std::milli>(elapsed).count();
             metrics.observe("compose_seconds", {{"head", std::to_string(head)}, {"backend", view.backend}}, std::chrono::duration<double>(elapsed).count());
+            if (writing)
+            {
+                // The grain's time runs up to the next one's: in the handover's index, that is.
+                headWrote(head, handoverIndexOf(rate, index + 1) - 1);
+            }
             auto const after = mxlGetTime();
-            if (after > mxlIndexToTimestamp(&rate, index + 1))
+            if (writing && after > mxlIndexToTimestamp(&rate, index + 1))
             {
                 ++view.late;
                 metrics.inc("output_frames_late_total", {{"head", std::to_string(head)}});
             }
             runtime.setOutput(view);
             runtime.touch();
-            if (config.previewFps > 0 && ++previewDiv >= std::max(1, format.rateNum / std::max(1, format.rateDen) / std::max(1, config.previewFps)))
+            if (writing && config.previewFps > 0 && ++previewDiv >= std::max(1, format.rateNum / std::max(1, format.rateDen) / std::max(1, config.previewFps)))
             {
                 previewDiv = 0;
                 auto const previewStart = std::chrono::steady_clock::now();
@@ -2769,7 +2978,8 @@ struct Engine::Impl
 
     void persistRoutes()
     {
-        if (loadingRoutes || config.stateDir.empty())
+        // A standby and a function that handed over: routes.json is the other one's.
+        if (loadingRoutes || config.stateDir.empty() || (handover != nullptr && !handover->owns_state()))
         {
             return;
         }
@@ -3040,6 +3250,10 @@ void Engine::start()
     impl_->metrics.set("info", {{"version", MV_VERSION}, {"mxl_revision", MV_MXL_REVISION}, {"backend", impl_->useCuda ? "cuda" : "cpu"}}, 1);
     impl_->metrics.set("gpu_memory_bytes", {}, 0);
     sampleGpuMemory();
+    {
+        auto const format = impl_->runtime.headFormat(1);
+        impl_->handoverRate = mxlRational{format.rateNum, format.rateDen};
+    }
     impl_->run.store(true);
     impl_->runtime.touch();
     for (int input = 1; input <= impl_->config.maxInputs; ++input)
@@ -3155,6 +3369,63 @@ std::vector<RouteState> Engine::routes() const
         }
     }
     return out;
+}
+
+void Engine::setHandover(mxl_handover::Handover* handover)
+{
+    impl_->handover = handover;
+}
+
+std::uint64_t Engine::handoverIndex() const
+{
+    if (auto const composing = impl_->headState(1).composing.load(); composing != 0)
+    {
+        return composing;
+    }
+    return mxlGetCurrentIndex(&impl_->handoverRate);
+}
+
+void Engine::handoverWarmUp()
+{
+    for (int head = 1; head <= impl_->config.outputs; ++head)
+    {
+        impl_->headState(head).warmFrames.store(0);
+    }
+    impl_->warmUpSinceMs.store(Impl::steadyMs());
+    impl_->warmUp.fetch_add(1);
+}
+
+std::vector<SenderLabelState> Engine::senderLabels() const
+{
+    std::vector<SenderLabelState> out;
+    std::lock_guard lock{impl_->labelMu};
+    for (std::size_t i = 0; i < impl_->senderLabels.size(); ++i)
+    {
+        auto const& entry = impl_->senderLabels[i];
+        if (!entry.key.empty())
+        {
+            out.push_back(SenderLabelState{static_cast<int>(i) + 1, entry.key, entry.label});
+        }
+    }
+    return out;
+}
+
+void Engine::setSenderLabels(std::vector<SenderLabelState> const& labels)
+{
+    std::lock_guard lock{impl_->labelMu};
+    for (auto const& entry : labels)
+    {
+        if (entry.input >= 1 && entry.input <= impl_->config.maxInputs && !entry.key.empty())
+        {
+            impl_->senderLabels[static_cast<std::size_t>(entry.input - 1)] = {entry.key, entry.label};
+        }
+    }
+}
+
+void Engine::saveRoutes()
+{
+    std::lock_guard lock{impl_->routeMu};
+    impl_->persistRoutes();
 }
 
 void Engine::removeOwnDomain()

@@ -169,6 +169,63 @@ void RuntimeModel::setIs07Tally(int input, bool program, bool active, bool value
     slot.tallyLink = anyLost ? "lost" : "ok";
 }
 
+TallyHold RuntimeModel::tallyHold(int input) const
+{
+    std::lock_guard lock{mutex_};
+    TallyHold hold;
+    if (input < 1 || input > static_cast<int>(inputs_.size()))
+    {
+        return hold;
+    }
+    auto const& slot = inputs_[static_cast<std::size_t>(input - 1)];
+    hold.text = slot.tslText;
+    hold.lh = slot.tslLh;
+    hold.rh = slot.tslRh;
+    hold.textTally = slot.tslTextTally;
+    hold.path = slot.tallyPath;
+    hold.is07Active = slot.is07Active;
+    hold.is07Value = slot.is07Value;
+    hold.is07Lost = slot.is07Lost;
+    return hold;
+}
+
+void RuntimeModel::restoreTally(int input, TallyHold const& hold)
+{
+    {
+        std::lock_guard lock{mutex_};
+        if (input < 1 || input > static_cast<int>(inputs_.size()))
+        {
+            return;
+        }
+        auto& slot = inputs_[static_cast<std::size_t>(input - 1)];
+        slot.tslText = hold.text;
+        if (!(hold.is07Active[0] || hold.is07Active[1]))
+        {
+            slot.is07Active = {};
+            slot.is07Value = {};
+            slot.is07Lost = {};
+            char const* path = hold.path == "tsl" ? "tsl" : hold.path == "api" ? "api" : "none";
+            applyColours(slot, hold.lh, hold.rh, hold.textTally, path);
+            return;
+        }
+    }
+    // IS-07 drives the input: the lamps from its receivers, as setIs07Tally draws them.
+    for (std::size_t k = 0; k < 2; ++k)
+    {
+        if (hold.is07Active[k])
+        {
+            setIs07Tally(input, k == 0, true, hold.is07Value[k], hold.is07Lost[k]);
+        }
+    }
+    for (std::size_t k = 0; k < 2; ++k)
+    {
+        if (!hold.is07Active[k])
+        {
+            setIs07Tally(input, k == 0, false, false, false);
+        }
+    }
+}
+
 void RuntimeModel::addLate(int input)
 {
     std::lock_guard lock{mutex_};

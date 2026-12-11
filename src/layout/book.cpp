@@ -9,9 +9,10 @@
 
 namespace mv
 {
-LayoutBookStore::LayoutBookStore(int maxInputs, std::string const& active, std::string path)
+LayoutBookStore::LayoutBookStore(int maxInputs, std::string const& active, std::string path, std::function<bool()> mayWrite)
     : maxInputs_(maxInputs)
     , path_(std::move(path))
+    , mayWrite_(std::move(mayWrite))
 {
     book_ = defaultBook(maxInputs_, active);
     std::vector<std::string> migrated;
@@ -29,7 +30,14 @@ LayoutBookStore::LayoutBookStore(int maxInputs, std::string const& active, std::
                 // The presets run instead. Keep the file: the next save would overwrite it.
                 auto const aside = path_ + ".bad";
                 std::error_code ec;
-                std::filesystem::rename(path_, aside, ec);
+                if (this->mayWrite())
+                {
+                    std::filesystem::rename(path_, aside, ec);
+                }
+                else
+                {
+                    ec = std::make_error_code(std::errc::read_only_file_system);
+                }
                 logError("layouts_file_invalid", {{"path", path_}, {"error", *problem}, {"moved_to", ec ? std::string{} : aside}});
             }
             else
@@ -83,7 +91,7 @@ LayoutBookStore::LayoutBookStore(int maxInputs, std::string const& active, std::
         // The file as an older release wrote it stays next to it, once.
         auto const backup = path_ + ".bak";
         std::error_code ec;
-        if (!std::filesystem::exists(backup, ec))
+        if (this->mayWrite() && !std::filesystem::exists(backup, ec))
         {
             std::filesystem::copy_file(path_, backup, ec);
         }
@@ -329,9 +337,25 @@ std::optional<std::string> LayoutBookStore::replaceJson(std::string const& body)
     return std::nullopt;
 }
 
+bool LayoutBookStore::mayWrite() const
+{
+    return !mayWrite_ || mayWrite_();
+}
+
+bool LayoutBookStore::persist()
+{
+    std::lock_guard lock{mutex_};
+    if (path_.empty() || !mayWrite())
+    {
+        return false;
+    }
+    persistUnlocked();
+    return true;
+}
+
 void LayoutBookStore::persistUnlocked()
 {
-    if (path_.empty())
+    if (path_.empty() || !mayWrite())
     {
         return;
     }

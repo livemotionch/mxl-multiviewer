@@ -94,6 +94,23 @@ struct InputView
 // `"tally_state": {...}` of an input (§8.2).
 std::string tallyStateJson(InputView const& view);
 
+// Livemotion (handover): what an input's tally is, by where it came from: the TSL label text,
+// the colours TSL or PUT /api/v1/tally set (`path` "tsl", "api" or "none"), and per IS-07
+// receiver (0 Program, 1 Preview) activated, value and link lost.
+struct TallyHold
+{
+    std::string text;
+    int lh = 0;
+    int rh = 0;
+    int textTally = 0;
+    std::string path = "none";
+    std::array<bool, 2> is07Active{};
+    std::array<bool, 2> is07Value{};
+    std::array<bool, 2> is07Lost{};
+
+    bool operator==(TallyHold const&) const = default;
+};
+
 struct OutputView
 {
     int index = 1;
@@ -161,6 +178,10 @@ public:
     // Only the colours of the TSL state (§7, PUT /api/v1/tally): the label text stays.
     // False (nothing changes) while IS-07 drives the input.
     bool setTallyColours(int input, int lh, int rh, int text);
+    // Livemotion (handover): an input's tally as it is, and the same set again on another
+    // process (the lamps, border and caption as the running one draws them).
+    [[nodiscard]] TallyHold tallyHold(int input) const;
+    void restoreTally(int input, TallyHold const& hold);
     [[nodiscard]] std::string headLayout(int index) const;
     [[nodiscard]] VideoFormat headFormat(int index) const;
     [[nodiscard]] int headAudioFollow(int index) const;
